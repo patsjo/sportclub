@@ -15,6 +15,7 @@ const okorion: IMobxClubModelProps = {
     defaultZoomLevel: 16,
     saveUrl: 'https://okorion.com/map/tracks/save.php',
     queryUrl: 'https://okorion.com/map/tracks/jsonMapTracksQuery.php',
+    showTracksOnDashboard: false,
     layers: [
       {
         type: 'group',

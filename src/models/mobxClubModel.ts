@@ -400,15 +400,18 @@ interface IMapProps {
   saveUrl: string;
   queryUrl: string;
   requireLogin?: boolean;
+  /** Show the club's tracks on the dashboard (main page) map, default true */
+  showTracksOnDashboard?: boolean;
   layers: IAnyLayerProps[];
 }
 
 interface IMapModel extends Omit<
   IMapProps,
-  'layers' | 'defaultZoomLevel' | 'minZoomLevel' | 'maxZoomLevel' | 'requireLogin'
+  'layers' | 'defaultZoomLevel' | 'minZoomLevel' | 'maxZoomLevel' | 'requireLogin' | 'showTracksOnDashboard'
 > {
   layers: IAnyLayer[];
   requireLogin: boolean;
+  showTracksOnDashboard: boolean;
   fullExtent: IExtentProps;
   defaultZoomLevel: number;
   minZoomLevel: number;
@@ -424,14 +427,16 @@ class MapModel implements IMapModel {
   saveUrl = '';
   queryUrl = '';
   requireLogin = false;
+  showTracksOnDashboard = true;
   layers: IAnyLayer[] = [];
   private _fullExtentCache?: IExtentProps;
 
   constructor(options: Partial<IMapProps>) {
     if (options) {
-      const { layers, requireLogin, ...rest } = options;
+      const { layers, requireLogin, showTracksOnDashboard, ...rest } = options;
       Object.assign(this, rest);
       if (requireLogin != null) this.requireLogin = requireLogin;
+      if (showTracksOnDashboard != null) this.showTracksOnDashboard = showTracksOnDashboard;
       if (layers)
         this.layers = layers.map(l =>
           l.type === 'base-tile'
@@ -446,6 +451,7 @@ class MapModel implements IMapModel {
       minZoomLevel: observable,
       maxZoomLevel: observable,
       requireLogin: observable,
+      showTracksOnDashboard: observable,
       layers: observable,
       fullExtent: computed
     });

@@ -62,7 +62,7 @@ const Dashboard = observer(() => {
                 }
               }}
             >
-              <MapTracksLayers />
+              {clubModel.map.showTracksOnDashboard ? <MapTracksLayers /> : null}
             </OSMOrienteeringMap>
           </ChildContainer>
         ) : null}
