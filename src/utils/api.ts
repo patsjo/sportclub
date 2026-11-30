@@ -148,8 +148,11 @@ export async function PostJsonData<T>(url = '', data = {}, throwError = true, re
 
 /** What the proxy tells in stream mode, while it works on a large answer */
 export interface IServerProgress {
-  /** Eventor builds and sends the answer, the server reads the XML, or converts it to JSON */
-  step: 'eventor' | 'parsing' | 'converting';
+  /**
+   * Eventor builds and sends the answer, the server reads the XML, or converts it to JSON. The map export makes the
+   * strips of a map (index of total) or writes the PDF.
+   */
+  step: 'eventor' | 'parsing' | 'converting' | 'map' | 'pdf';
   /** Bytes the server has got from Eventor, and the size when Eventor tells it (0 otherwise) */
   downloaded?: number;
   total?: number;

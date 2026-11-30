@@ -497,6 +497,29 @@ class MapModel implements IMapModel {
   }
 }
 
+/** Buy the map as a PDF made on the server, see README "Buy maps" */
+export interface IMapExportProps {
+  /** mapExport/mapExport.php on the server */
+  url: string;
+  /**
+   * The tile layers (in map.layers) that can be bought, e.g. ['OrienteeringTileLayer'], the buyer chooses one when there
+   * are more. Each one must also be in cMAP_EXPORT_LAYERS on the server (with its tiles).
+   */
+  layerIds: string[];
+  /**
+   * The frames the buyer chooses among (the first is chosen from the start). The id is a frame on the server
+   * (php/include/mapExportFrames/{id}.php), the name is shown per language, e.g. { sv: 'OK Orion', en: 'OK Orion' }.
+   * Without frames the server uses its own (cMAP_EXPORT_FRAME).
+   */
+  frames?: IMapExportFrameProps[];
+}
+
+export interface IMapExportFrameProps {
+  id: string;
+  /** The name of the frame per language ('sv', 'en') */
+  name: Record<string, string>;
+}
+
 export interface IMobxClubModelProps {
   title: string;
   titleLogo?: ILogoProps;
@@ -522,6 +545,7 @@ export interface IMobxClubModelProps {
   invoice: IInvoiceProps;
   clubInfo: IClubInfoProps;
   settings?: ISettingsProps;
+  mapExport?: IMapExportProps;
 }
 
 export interface IMobxClubModel extends Omit<IMobxClubModelProps, 'map' | 'modules' | 'raceClubs' | 'eventor'> {
@@ -558,6 +582,7 @@ export class MobxClubModel implements IMobxClubModel {
   invoice: IInvoiceProps;
   clubInfo: IClubInfoProps;
   settings?: ISettingsProps;
+  mapExport?: IMapExportProps;
 
   constructor(options: PickRequired<IMobxClubModelProps, 'title' | 'logo' | 'theme' | 'clubInfo'>) {
     const { title, logo, theme, map, modules, raceClubs, eventor, invoice, clubInfo, ...rest } = options;
@@ -603,6 +628,7 @@ export class MobxClubModel implements IMobxClubModel {
       invoice: observable,
       clubInfo: observable,
       settings: observable,
+      mapExport: observable,
       setRaceClubs: actionBound
     });
   }

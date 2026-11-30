@@ -88,7 +88,10 @@ describe('bankQr', () => {
     expect(parsed.pt).toBe('IBAN');
     expect(parsed.acc).toBe('SE4550000000058398257466');
     expect(parsed.cid).toBeUndefined();
-    expect(JSON.parse(bankQr('PlusGirot', '12 34 56-7', clubInfo, invoice).value).pt).toBe('PG');
+    expect(iban.account).toBe('SE45 5000 0000 0583 9825 7466');
+    const plusGirot = bankQr('PlusGirot', '12 34 56-7', clubInfo, invoice);
+    expect(JSON.parse(plusGirot.value).pt).toBe('PG');
+    expect(plusGirot.account).toBe('12 34 56-7');
   });
 });
 

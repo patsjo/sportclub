@@ -419,8 +419,11 @@ const MyInvoices = observer(() => {
       ) : null}
       {payInvoice && invoicesUrl ? (
         <SwishPaymentModal
-          invoice={payInvoice}
-          invoicesUrl={invoicesUrl}
+          title={payInvoice.title}
+          description={`${payInvoice.message}${payInvoice.paidAmount > 0 ? ` · ${t('invoices.Left')}` : ''}`}
+          amount={payInvoice.total - payInvoice.paidAmount}
+          url={invoicesUrl}
+          requestData={{ invoiceId: payInvoice.invoiceId }}
           onClose={() => {
             setPayInvoice(undefined);
             load();

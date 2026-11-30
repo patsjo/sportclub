@@ -8,6 +8,8 @@ export interface IPaymentQr {
   type: PaymentQrType;
   /** What is encoded in the QR code */
   value: string;
+  /** The account number (Bankgiro, PlusGirot, IBAN) or Swish number, shown under the QR code for paying without it */
+  account: string;
 }
 
 export interface IPaymentQrInvoice {
@@ -72,7 +74,11 @@ export const swishQr = (swishNumber: string, amount: number, message: string): I
     msg: swishMessage(message),
     src: 'qr'
   });
-  return { type: 'Swish', value: `https://app.swish.nu/1/p/sw/?${params.toString().replace(/\+/g, '%20')}` };
+  return {
+    type: 'Swish',
+    value: `https://app.swish.nu/1/p/sw/?${params.toString().replace(/\+/g, '%20')}`,
+    account: swishNumber.trim()
+  };
 };
 
 /**
@@ -99,7 +105,9 @@ export const bankQr = (
     pt: accountType === 'Bankgiro' ? 'BG' : accountType === 'PlusGirot' ? 'PG' : 'IBAN',
     acc: accountType === 'IBAN' ? account.replace(/\s/g, '').toUpperCase() : account.trim()
   };
-  return { type: accountType, value: asciiJson(payload) };
+  // IBAN in groups of 4 to be read and typed, the others as entered
+  const shown = accountType === 'IBAN' ? payload.acc.replace(/(.{4})(?=.)/g, '$1 ') : payload.acc;
+  return { type: accountType, value: asciiJson(payload), account: shown };
 };
 
 /**

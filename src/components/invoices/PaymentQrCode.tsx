@@ -1,5 +1,5 @@
 import { QrcodeOutlined, SwapOutlined } from '@ant-design/icons';
-import { Button, QRCode, Tooltip } from 'antd';
+import { Button, QRCode, Tooltip, Typography } from 'antd';
 import { CSSProperties, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -227,6 +227,20 @@ const PaymentQrCode = ({ qrs, size = 112, collapsed = false }: IPaymentQrCodePro
       <span style={{ fontSize: light ? 14 : 12, opacity: light ? 1 : 0.65 }}>{current.type}</span>
     );
 
+  // The account number under the QR code, to pay in the internet bank without the phone. Copyable.
+  const accountText = (light: boolean) =>
+    current.account ? (
+      <Typography.Text
+        copyable={{
+          text: current.account.replace(/\s/g, ''),
+          tooltips: [t('invoices.QrCopyAccount'), t('invoices.QrCopied')]
+        }}
+        style={{ fontSize: light ? 16 : 12, whiteSpace: 'nowrap', color: light ? '#fff' : undefined }}
+      >
+        {current.account}
+      </Typography.Text>
+    ) : null;
+
   // The big QR code fits the screen, centered a bit above the middle to give room for the text below
   const zoomed = () => {
     if (!zoom) return null;
@@ -252,6 +266,7 @@ const PaymentQrCode = ({ qrs, size = 112, collapsed = false }: IPaymentQrCodePro
         </ZoomBox>
         <ZoomCaption $closing={zoom.closing} style={{ top: top + big + 20 }}>
           {flipButton(true)}
+          {accountText(true)}
           <span>
             {current.type === 'Swish' ? t('invoices.QrScanSwish') : t('invoices.QrScanBank', { type: current.type })}
           </span>
@@ -282,6 +297,7 @@ const PaymentQrCode = ({ qrs, size = 112, collapsed = false }: IPaymentQrCodePro
         </div>
       </Tooltip>
       {flipButton(false)}
+      {accountText(false)}
       {zoomed()}
     </Holder>
   );

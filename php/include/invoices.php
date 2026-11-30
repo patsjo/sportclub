@@ -227,7 +227,11 @@ function swishRequest($iMethod, $iUrl, $iBody = null, $iContentType = 'applicati
   $response->headers = $headers;
   $response->body = $body === false ? null : $body;
   $response->error = $body === false ? curl_error($curl) : null;
-  curl_close($curl);
+  // Does nothing since PHP 8.0, deprecated in PHP 8.5
+  if (PHP_MAJOR_VERSION < 8)
+  {
+    curl_close($curl);
+  }
   return $response;
 }
 
@@ -253,11 +257,12 @@ function swishErrorText($iResponse)
   return 'Swish (HTTP ' . $iResponse->status . ')' . (count($texts) > 0 ? ': ' . implode(', ', $texts) : '');
 }
 
-// A payment request without the payer's phone number (the Swish app is opened with the token, or the QR code is scanned)
-function swishCreatePaymentRequest($iPaymentId, $iInvoiceId, $iAmount, $iMessage)
+// A payment request without the payer's phone number (the Swish app is opened with the token, or the QR code is scanned).
+// The reference is the invoice number, or $iReference (e.g. K123 for a map).
+function swishCreatePaymentRequest($iPaymentId, $iInvoiceId, $iAmount, $iMessage, $iReference = null)
 {
   $body = new stdClass();
-  $body->payeePaymentReference = '' . intval($iInvoiceId);
+  $body->payeePaymentReference = is_null($iReference) ? '' . intval($iInvoiceId) : preg_replace('/[^A-Za-z0-9]/', '', $iReference);
   $body->callbackUrl = invoiceSetting('GetSwishCallbackUrl');
   $body->payeeAlias = invoiceSetting('GetSwishPayeeAlias');
   $body->amount = number_format(invoiceMoney($iAmount), 2, '.', '');
@@ -310,7 +315,8 @@ function refreshSwishPayment($iPaymentId, $iFailOnError = false)
   {
     return null;
   }
-  $payment = sqlFirstRow(sprintf("SELECT PAYMENT_ID, INVOICE_ID, STATUS FROM SWISH_PAYMENTS WHERE PAYMENT_ID = '%s' FOR UPDATE", $iPaymentId));
+  // * so it works also before the patch with MAP_ORDER_ID is run
+  $payment = sqlFirstRow(sprintf("SELECT * FROM SWISH_PAYMENTS WHERE PAYMENT_ID = '%s' FOR UPDATE", $iPaymentId));
   if (is_null($payment))
   {
     return null;
@@ -352,11 +358,33 @@ function refreshSwishPayment($iPaymentId, $iFailOnError = false)
                           invoiceSqlString(isset($swish->errorMessage) ? substr('' . $swish->errorMessage, 0, 255) : ''),
                           is_null($datePaid) ? 'NULL' : "'" . $datePaid . "'",
                           $iPaymentId));
-  if ($status == 'PAID')
+  if ($status == 'PAID' && !is_null($payment['INVOICE_ID']))
   {
     applySwishPaymentToInvoice(intval($payment['INVOICE_ID']), $amount, $iPaymentId, $datePaid);
   }
+  elseif ($status == 'PAID' && isset($payment['MAP_ORDER_ID']) && !is_null($payment['MAP_ORDER_ID']))
+  {
+    applySwishPaymentToMapOrder(intval($payment['MAP_ORDER_ID']), $amount, $iPaymentId, $datePaid);
+  }
   return $status;
+}
+
+// A bought map (mapExport) is paid, it can be downloaded when the whole amount is paid
+function applySwishPaymentToMapOrder($iOrderId, $iAmount, $iPaymentId, $iDatePaid)
+{
+  $order = sqlFirstRow(sprintf("SELECT STATUS, AMOUNT, PAID_AMOUNT FROM MAP_ORDERS WHERE ORDER_ID = %d FOR UPDATE", $iOrderId));
+  if (is_null($order))
+  {
+    return;
+  }
+  $paid = invoiceMoney($order['PAID_AMOUNT']) + invoiceMoney($iAmount);
+  $status = $order['STATUS'] == 'UNPAID' && $paid >= invoiceMoney($order['AMOUNT']) ? 'PAID' : $order['STATUS'];
+  sqlQueryOrError(sprintf("UPDATE MAP_ORDERS SET STATUS = '%s', PAID_AMOUNT = %s, PAID_DATE = %s, SWISH_PAYMENT_ID = '%s' WHERE ORDER_ID = %d",
+                          $status,
+                          number_format($paid, 2, '.', ''),
+                          is_null($iDatePaid) ? 'NOW()' : "'" . \db\mysql_real_escape_string($iDatePaid) . "'",
+                          \db\mysql_real_escape_string($iPaymentId),
+                          $iOrderId));
 }
 
 // The users that see the invoice and have an email

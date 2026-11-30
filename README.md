@@ -1,4 +1,4 @@
-# sportclub 2.7
+# sportclub 2.8
 
 This is a react app for sports like orienteering or any other sport, with the following key functionality:
 
@@ -17,6 +17,7 @@ This is a react app for sports like orienteering or any other sport, with the fo
 - Administrate members
 - Login with Eventor, Google, Facebook or Apple, guests can react (👍 👎 ❤️) and comment, and apply for membership (see [Login with Google, Facebook and Apple](#login-with-google-facebook-and-apple-reactions-and-comments))
 - News and cup reports can use simple tags: links, bold, italic, underline, strikethrough, superscript and subscript
+- Buy the orienteering map (or a training package with courses) as a PDF, paid with Swish, the whole PDF is made on the server (see [Buy maps](#buy-maps))
 
 ## License
 
@@ -187,10 +188,10 @@ QGIS:
    - Drag it into map
    - (Use openstreetmap layer to see that your layer ends up correctly)
    - Edit properities for map layer
-     - Rendering > Set min scale to 1:20000
+     - Rendering > Set min scale to 1:40000
      - Symbology > Resampling Cubic + Oversampling 4,0
    - Edit properities for purple map layer
-     - Rendering > Set max scale to 1:20000
+     - Rendering > Set max scale to 1:40000
      - Symbology > Resampling Cubic + Oversampling 4,0
    - Edit properities for course layer
      - Symbology > Resampling Linear + Oversampling 4,0
@@ -376,3 +377,50 @@ settings: {
 ```
 
 Without `settings` the menu is shown in the default order. If the order can't be loaded (e.g. the patch isn't run), the menu is shown in the default order and a warning with the url is written in the console of the browser.
+
+## Buy maps
+
+Anyone (no login needed) buys the orienteering map as a PDF under _Buy map_, paid with Swish (the same Swish Handel as [Invoices and Swish](#invoices-and-swish)). The whole PDF is made on the server from the tiles on disk, so the best zoom level only needs to be on the server (permissions 0600, nobody can download it from the web).
+
+1. **Map only, or a training package** - a package has courses. When the club sells more than one map (`layerIds`), the buyer chooses the map, a package has its own.
+2. **Map only: paper and extent** - A4 or A3, portrait or landscape, the scale (1:15 000, 1:10 000, 1:7 500, 1:4 000 or 1:3 000), the quality (about how many MB a page is, estimated in the browser from the pixels of the zoom level, and the same piece of the map in the zoom level of each quality side by side, to compare) and an optional title (at most 50 characters). Then the pages across and down (at most 3 × 3), dragged in the map (or click in the map). The pages overlap 10 mm. A page without any tiles in the chosen quality (the best zoom level is often not everywhere) is red and can't be bought.
+3. **Training package: courses** - the buyer adds courses, each with its paper, orientation (_best_ = fewest pages, portrait or landscape), scale and number of copies. The same course can be added several times, e.g. in another scale. The server places the pages around each course with at least 5 mm (`$cMAP_EXPORT_COURSE_MARGIN_MM`) from what is drawn (the pixels of a PNG that aren't transparent, the controls with their circles and numbers of IOF XML) to the edge of the map. When that needs more than one page it is shown clearly (_2 pages – costs extra_, and what one page would have cost), a larger paper or a smaller scale gives one page.
+4. **Quality** - normal (`$cMAP_EXPORT_ZOOM_BASE`, e.g. zoom level 16) or high (`$cMAP_EXPORT_ZOOM_GOOD`, e.g. 18), the same for the whole purchase. A lower zoom level is used when it still gives more than `cMAP_EXPORT_ENOUGH_DPI` (500) on the paper, e.g. 17 instead of 18 at 1:15 000.
+5. **Pay** - a preview of all pages (made on the server, the same as the PDF), the price of each choice and the total. The buyer pays per print: `pages × (base price + (copies - 1) × extra copy)` for each choice, the first copy is in the base price. The prices are set per quality and paper, 0 kr is free (no payment). The frame of every page tells what is paid for: _Betald 2026-11-29 av 070-123 45 67, 110 SEK (3 kopior)_ and the payment id. Without Swish only free maps can be downloaded. An administrator (logged in) sees the prices but doesn't pay and doesn't need Swish: the map is downloaded right away, the frame says _Uttagen av administratör 2026-11-29 (3 kopior)_ and the purchase has the status _Administrator (not paid)_.
+6. **Download** - each choice is a PDF of its own (print the A3 maps on the A3 printer), the server makes one page at a time (with a progress bar). The payment id (e.g. `K123`, also in the Swish message) is shown, and the purchases are remembered in the browser. An administrator finds a purchase by the payment id, the Swish id or the Swish reference under _Map sales → Purchases_ and downloads each map.
+
+**Training packages** (_My pages → Administration → Map sales_): name, description, the map (when there are more than one), scale, the diameter of the control circle, the prices, shown or hidden. The courses get a name and a difficulty (the colours of the results: green, white, yellow, orange, red, purple, blue, black), from:
+
+- **IOF XML 3.0** - exported from OCAD (_Course setting → Export → Courses, IOF XML 3.0_), Purple Pen or Condes. The map must be georeferenced (the controls need lat/lng). The web page draws the courses in purple (multiplied over the map): start, control circles with numbers (`3/7` for a control visited twice), straight lines between the controls and finish. Bent legs, forbidden areas, marked routes, control descriptions and other text are not in IOF XML, use a PNG for that.
+- **Georeferenced PNG** - exported from OCAD as a PNG with a world file (`.pgw`) in Google Mercator (WGS84) as the tiles (see [Make tiled open streetmap images from Ocad](#make-tiled-open-streetmap-images-from-ocad), _GIMP (course)_ for the transparency), e.g. 0.5 m/pixel. Exactly as in OCAD. Such an image is often 100 megapixels, too large for PHP, so the browser of the administrator cuts it in pieces of 1024 × 1024 pixels (the empty pieces are skipped) and uploads them one by one, with a small overview for the preview.
+
+A package or course that someone has bought can't be deleted (the PDF must be possible to make again), the package is hidden instead.
+
+**The frame** is different for every club, and a club can let the buyer choose among several: each frame has an id, the name of a file in `php/include/mapExportFrames` (e.g. `okorion.php` with the class `MapExportFrame_okorion`). The frames the buyer chooses among are in the club config, `mapExport.frames` with the id and the name per language (e.g. `{ id: 'karlskrona', name: { sv: 'JWOC 2026 Karlskrona', en: 'JWOC 2026 Karlskrona' } }`), the first one is chosen from the start. The buyer sees an A4 page of each frame over the map side by side (made by the server from the tiles at the example of the layer, GET `iType=FRAME_EXAMPLE`, saved in the cache directory) and clicks one. The server makes only the frames it has (and `cMAP_EXPORT_FRAMES` when it is set), the frame is saved with each choice of the order. `cMAP_EXPORT_FRAME` is the frame when none is chosen (and of the orders made before there were frames). `default.php` works for every club (the logo, the title, the scale with a scale bar, the page and what is paid for). `okorion.php` is made from the frame of OK Orion (drawn in OCAD for A4 1:7 500, the shapes are copied into the file), the stars and the waves are repeated over the width so it works on A4/A3, portrait and landscape. `karlskrona.php` is the frame of JWOC 2026 Karlskrona (from `Karlskrona RAM.pdf`): the silhouettes of the town are traced to vectors from the images of the PDF, with a smooth 4 mm white edge around them, the map goes to the frame and the bar elsewhere. The title in the band is the club (`cMAP_EXPORT_TITLE`), the training package or the name the buyer gave the map, with the course and the page under it, in capital letters. The frames are 5 mm from the edge of the paper, most printers print all of it (HP and Brother laser about 4.2 mm, inkjet 3-5 mm). A frame decides where the map is on the page (`layout`) and draws the frame as SVG in mm (`svg`), the same SVG is the preview in the browser and is drawn in the PDF by `php/include/mapExportPdf.php` (paths, shapes, text in Helvetica, PNG/JPEG images, groups, transforms, clip paths, opacity and multiply).
+
+### 1. Database
+
+Run `mysql/patches/sportclub_patch_2.8.sql` (a new database gets the same from `invoiceTables.sql` and `mapExportTables.sql`). A Swish payment is then for an invoice or for a map.
+
+### 2. The server
+
+The configuration is at the top of `php/mapExport/mapExport.php`:
+
+- `$cMAP_EXPORT_LAYERS` - the maps that can be bought, the layer id (as in `layerIds` in the club config) => the tiles on the server, e.g. `'OrienteeringTileLayer' => '/home/yourclub/public_html/maptiles/orienteering/wgs84/{z}/{x}/{y}.png'`
+- `$cMAP_EXPORT_ZOOM_BASE`, `$cMAP_EXPORT_ZOOM_GOOD` - the zoom levels of the normal and the high quality (e.g. 15 and 18), `$cMAP_EXPORT_ZOOM_PREVIEW` the lowest zoom level with the real map (14)
+- `$cMAP_EXPORT_EXAMPLES`: per layer the place (lng, lat) and the size in metres of the example of the zoom levels, made from the tiles (GET `iType=EXAMPLE`) and saved in the cache directory
+- `$cMAP_EXPORT_SCALES`, `$cMAP_EXPORT_DEFAULT_SCALE`, `$cMAP_EXPORT_MAX_COLS` and `$cMAP_EXPORT_MAX_ROWS` (3 × 3, also for a course that is placed on its pages), `$cMAP_EXPORT_OVERLAP_MM` (10), `$cMAP_EXPORT_COURSE_MARGIN_MM` (5, from the course to the edge of the map)
+- `$cMAP_EXPORT_EXTENT` - where the map is (lng/lat), the middle of the pages must be inside
+- `$cMAP_EXPORT_FRAME`, `$cMAP_EXPORT_FRAMES`, `$cMAP_EXPORT_TITLE`, `$cMAP_EXPORT_COPYRIGHT`, `$cMAP_EXPORT_LOGO_FILE` - the frame
+- `$cMAP_EXPORT_CACHE_DIR` - where the PDF files are saved, outside the web root, removed after `$cMAP_EXPORT_CACHE_DAYS` (made again from the purchase when needed)
+
+PHP needs GD (with PNG and JPEG) and zlib, PHP 7.4 and later. A page at zoom level 18 takes about 5 seconds and 15 MB (A4), the memory is at most about 60 MB. The prices are set on the web page (_Map sales → Prices_), the zoom levels only on the server.
+
+### 3. The club config file
+
+```ts
+mapExport: {
+  url: 'https://yourclub.com/mapExport/mapExport.php',
+  layerIds: ['OrienteeringTileLayer'] // the tile layers (in map.layers) that can be bought, also in $cMAP_EXPORT_LAYERS
+},
+```

@@ -600,6 +600,12 @@ error_reporting(E_USER_ERROR | E_ERROR | E_USER_WARNING | E_USER_NOTICE);
 function error_handler($errno, $errstr, $errfile, $errline)
 {
   global $db_conn;
+  // Something that is deprecated in a newer PHP is no error, e.g. E_USER_ERROR in trigger_error (PHP 8.4) and
+  // curl_close (PHP 8.5): the script goes on, otherwise the message of the deprecation replaces the real error
+  if ($errno == E_DEPRECATED || $errno == E_USER_DEPRECATED)
+  {
+    return true;
+  }
   ob_flush();
   flush();  // needed ob_flush
 

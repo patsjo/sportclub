@@ -1,5 +1,6 @@
 import { cupEn, cupSv } from './i18n.cup';
 import { invoicesEn, invoicesSv } from './i18n.invoices';
+import { mapExportEn, mapExportSv } from './i18n.mapExport';
 import { menuEn, menuSv } from './i18n.menu';
 import {
   accountsEn,
@@ -22,6 +23,7 @@ export const resources = {
       social: socialEn,
       accounts: accountsEn,
       invoices: invoicesEn,
+      mapExport: mapExportEn,
       menu: menuEn,
       formatting: formattingEn,
       common: {
@@ -837,6 +839,7 @@ export const resources = {
       social: socialSv,
       accounts: accountsSv,
       invoices: invoicesSv,
+      mapExport: mapExportSv,
       menu: menuSv,
       formatting: formattingSv,
       common: {

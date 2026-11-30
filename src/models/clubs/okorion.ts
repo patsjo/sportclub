@@ -20,7 +20,7 @@ const okorion: IMobxClubModelProps = {
       {
         type: 'group',
         id: 'OrienteeringTileLayers',
-        title: 'OK Orions kartor 2022',
+        title: 'OK Orions kartor 2026',
         layers: [
           {
             type: 'base-tile',
@@ -28,7 +28,7 @@ const okorion: IMobxClubModelProps = {
             title: 'Översikt',
             urlTemplate: 'https://okorion.com/maptiles/orienteering/wgs84/{z}/{x}/{y}.png',
             minZoomLevel: 7,
-            maxZoomLevel: 14.9999999999999,
+            maxZoomLevel: 13.9999999999999,
             fullExtent: {
               xmin: 15.39838,
               ymin: 56.0,
@@ -41,7 +41,7 @@ const okorion: IMobxClubModelProps = {
             id: 'OrienteeringTileLayer',
             title: 'Orienteringskarta',
             urlTemplate: 'https://okorion.com/maptiles/orienteering/wgs84/{z}/{x}/{y}.png',
-            minZoomLevel: 15,
+            minZoomLevel: 14,
             maxZoomLevel: 17,
             fullExtent: {
               xmin: 15.39838,
@@ -315,6 +315,14 @@ const okorion: IMobxClubModelProps = {
   social: {
     queryUrl: 'https://okorion.com/social/jsonSocialQuery.php',
     updateUrl: 'https://okorion.com/social/save.php'
+  },
+  mapExport: {
+    url: 'https://okorion.com/mapExport/mapExport.php',
+    layerIds: ['OrienteeringTileLayer'],
+    frames: [
+      { id: 'okorion', name: { sv: 'OK Orion stjärnor och hav', en: 'OK Orion stars and sea' } },
+      { id: 'karlskrona', name: { sv: 'Karlskrona siluett', en: 'Karlskrona silhouette' } }
+    ]
   },
   attachmentUrl: 'https://okorion.com/showfile.php?iFileID=',
   invoice: {

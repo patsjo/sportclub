@@ -26,6 +26,8 @@ const AllCompetitorsPresentation = lazy(() => import('./components/competitor/Al
 const MyInvoices = lazy(() => import('./components/invoices/MyInvoices'));
 const InvoiceOverview = lazy(() => import('./components/invoices/InvoiceOverview'));
 const MenuOrder = lazy(() => import('./components/menu/MenuOrder'));
+const BuyMap = lazy(() => import('./components/mapExport/BuyMap'));
+const MapExportAdmin = lazy(() => import('./components/mapExport/MapExportAdmin'));
 
 const NoMonthlyContainer = styled.div`
   & {
@@ -59,6 +61,9 @@ const AppContent = observer(() => {
         <Route path="/invoices/overview" element={<InvoiceOverview key="invoiceOverview" />} />
         <Route path="/invoices" element={<MyInvoices key="myInvoices" />} />
         <Route path="/admin/menu" element={<MenuOrder key="menuOrder" />} />
+        <Route path="/admin/mapexport" element={<MapExportAdmin key="mapExportAdmin" />} />
+        <Route path="/buymap" element={<BuyMap key="buyMap" />} />
+        <Route path="/köpkarta" element={<BuyMap key="buyMap" />} />
         <Route path="/calendar/eventselector" element={<EventSelector key="eventSelector" />} />
         <Route
           path="/calendar"

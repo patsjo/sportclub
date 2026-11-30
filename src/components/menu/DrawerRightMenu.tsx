@@ -1,4 +1,10 @@
-import { AccountBookOutlined, FileTextOutlined, UserOutlined } from '@ant-design/icons';
+import {
+  AccountBookOutlined,
+  FileTextOutlined,
+  ShopOutlined,
+  ShoppingCartOutlined,
+  UserOutlined
+} from '@ant-design/icons';
 import { Button, Col, Drawer, Form, Menu, MenuProps, message, Modal, Row, Spin, Typography } from 'antd';
 import i18next from 'i18next';
 import { observer } from 'mobx-react';
@@ -265,6 +271,17 @@ const DrawerRightMenu = observer(() => {
           ...myPagesModuleMenuItems.administration,
           ...editHtmlEditorMenuItems,
           ...filesMenuItems,
+          ...(clubModel.mapExport && loggedIn && isAdmin
+            ? [
+                getMenuItem(
+                  'menuItem#mapExportAdmin',
+                  <ShopOutlined style={{ verticalAlign: 'middle', fontSize: 18 }} />,
+                  t('mapExport.Admin'),
+                  () => globalStateModel.setDashboard(navigate, '/admin/mapexport'),
+                  true
+                )
+              ]
+            : []),
           ...(clubModel.settings?.saveUrl && loggedIn && isAdmin
             ? [
                 getMenuItem(
@@ -285,6 +302,7 @@ const DrawerRightMenu = observer(() => {
   }, [
     accessRequestMenuItem,
     clubModel.invoice.url,
+    clubModel.mapExport,
     clubModel.settings?.saveUrl,
     editHtmlEditorMenuItems,
     filesMenuItems,
@@ -320,6 +338,16 @@ const DrawerRightMenu = observer(() => {
               globalStateModel.setDashboard(navigate, i18next.language === 'sv-SE' ? '/spårkartor' : '/maps/tracks');
             })
           : null,
+        clubModel.mapExport
+          ? getMenuItem(
+              'menuItem#buyMap',
+              <ShoppingCartOutlined style={{ verticalAlign: 'middle', fontSize: 18 }} />,
+              t('mapExport.BuyMap'),
+              () => {
+                globalStateModel.setDashboard(navigate, i18next.language.startsWith('sv') ? '/köpkarta' : '/buymap');
+              }
+            )
+          : null,
         topMenuDivider('divider#2'),
         ...htmlEditorMenuItems,
         topMenuDivider('divider#3'),
@@ -338,6 +366,7 @@ const DrawerRightMenu = observer(() => {
     [
       allModuleMenuItems,
       clubModel.map,
+      clubModel.mapExport,
       clubModel.oldUrl,
       clubModel.sponsors,
       globalStateModel,
