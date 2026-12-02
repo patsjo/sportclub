@@ -12,6 +12,9 @@
 //#                     Swish (token and QR code)            #
 //#   SWISH_STATUS      paymentId                            #
 //#   SWISH_CANCEL      paymentId                            #
+//#   MARK_HANDLED      invoiceId, date, comment: paid or a  #
+//#                     payment registered in the bank,      #
+//#                     handled false removes the mark       #
 //#   EVENT_FEE_PERIODS the invoiced periods of event fees,  #
 //#                     the next period starts the day after #
 //#  For administrators and the economy responsible:         #
@@ -124,8 +127,15 @@ function addDays($iDate, $iDays)
 
 $cINVOICE_SELECT = "SELECT i.INVOICE_ID, i.BATCH_ID, i.USER_ID, i.COMPETITOR_ID, i.FAMILY_ID, i.RECIPIENT_NAME, i.MESSAGE, " .
                    "  i.AMOUNT, i.INVOICE_FEE, i.STATUS, i.PAID_AMOUNT, i.PAID_DATE, i.REMINDERS, i.LAST_REMINDER_DATE, " .
+                   "  i.MEMBER_HANDLED_DATE, i.MEMBER_HANDLED_COMMENT, i.MEMBER_HANDLED_TIME, " .
+                   "  hu.first_name AS HANDLED_FIRST_NAME, hu.last_name AS HANDLED_LAST_NAME, " .
                    "  b.BATCH_TYPE, b.TITLE, b.INVOICE_DATE, b.DUE_DATE, b.PERIOD_TO " .
-                   "FROM INVOICES i INNER JOIN INVOICE_BATCHES b ON (i.BATCH_ID = b.BATCH_ID) ";
+                   "FROM INVOICES i INNER JOIN INVOICE_BATCHES b ON (i.BATCH_ID = b.BATCH_ID) " .
+                   "  LEFT OUTER JOIN users hu ON (i.MEMBER_HANDLED_BY_USER_ID = hu.user_id) ";
+
+// A member can mark the invoice as handled (paid or a payment registered in the bank) at most this many days after the
+// due date, the same as MEMBER_HANDLED_DAYS_AFTER_DUE in invoiceHelper.tsx
+$cMEMBER_HANDLED_DAYS_AFTER_DUE = 7;
 
 function invoiceFromRow($iRow)
 {
@@ -152,6 +162,11 @@ function invoiceFromRow($iRow)
   $x->reminders = intval($iRow['REMINDERS']);
   $x->lastReminderDate = $iRow['LAST_REMINDER_DATE'];
   $x->isOverdue = $x->status == 'UNPAID' && $x->dueDate < date('Y-m-d');
+  // Marked as handled by a member: paid on the date, or a payment registered in the bank for the date (in the future)
+  $x->memberHandledDate = $iRow['MEMBER_HANDLED_DATE'];
+  $x->memberHandledComment = $iRow['MEMBER_HANDLED_COMMENT'];
+  $x->memberHandledTime = $iRow['MEMBER_HANDLED_TIME'];
+  $x->memberHandledBy = is_null($iRow['MEMBER_HANDLED_DATE']) ? null : trim($iRow['HANDLED_FIRST_NAME'] . ' ' . $iRow['HANDLED_LAST_NAME']);
   $x->reminderEmails = 0;
   $x->rows = array();
   return $x;
@@ -301,6 +316,65 @@ switch ($input->iType)
   case 'MY':
     $rows->swishEnabled = swishEnabled();
     $rows->invoices = loadInvoices($cINVOICE_SELECT . "WHERE " . myInvoicesWhere($user_id) . " ORDER BY b.DUE_DATE DESC, i.INVOICE_ID DESC");
+    $counts = myInvoiceCounts($user_id);
+    $rows->unpaidInvoices = $counts->unpaid;
+    $rows->overdueInvoices = $counts->overdue;
+    $rows->nextInvoiceDueDate = $counts->nextDueDate;
+    break;
+
+  case 'MARK_HANDLED':
+    // The member has paid on the date, or registered a payment in the bank for the date (at most 7 days after the due
+    // date). handled false removes the mark. Only an unpaid invoice the user can see, also for the economy responsible.
+    $invoice = sqlFirstRow($cINVOICE_SELECT . sprintf("WHERE i.INVOICE_ID = %d AND ", inputInt($input, 'invoiceId')) .
+                           myInvoicesWhere($user_id) . " FOR UPDATE");
+    if (is_null($invoice))
+    {
+      trigger_error('Fakturan finns inte.', E_USER_ERROR);
+    }
+    if ($invoice['STATUS'] != 'UNPAID')
+    {
+      trigger_error('Fakturan är redan betald eller makulerad.', E_USER_ERROR);
+    }
+    $paid = invoiceMoney($invoice['PAID_AMOUNT']);
+    if (isset($input->handled) && $input->handled === false)
+    {
+      if (is_null($invoice['MEMBER_HANDLED_DATE']))
+      {
+        trigger_error('Fakturan är inte markerad som hanterad.', E_USER_ERROR);
+      }
+      sqlQueryOrError(sprintf("UPDATE INVOICES SET MEMBER_HANDLED_DATE = NULL, MEMBER_HANDLED_COMMENT = NULL, " .
+                              "MEMBER_HANDLED_BY_USER_ID = NULL, MEMBER_HANDLED_TIME = NULL WHERE INVOICE_ID = %d", $invoice['INVOICE_ID']));
+      addInvoiceHistory($invoice['INVOICE_ID'], 'UNPAID', 'UNPAID', $paid, $paid,
+                        'Medlemmen tog bort markeringen som hanterad (' . $invoice['MEMBER_HANDLED_DATE'] . ').', null, $user_id);
+    }
+    else
+    {
+      $handledDate = inputDate($input, 'date');
+      if (is_null($handledDate))
+      {
+        trigger_error('Datumet saknas.', E_USER_ERROR);
+      }
+      $today = date('Y-m-d');
+      // A payment already made can be late, a payment registered for the future at most 7 days after the due date
+      $lastDate = max($today, addDays($invoice['DUE_DATE'], $cMEMBER_HANDLED_DAYS_AFTER_DUE));
+      if ($handledDate < $invoice['INVOICE_DATE'] || $handledDate > $lastDate)
+      {
+        trigger_error('Datumet måste vara mellan ' . $invoice['INVOICE_DATE'] . ' och ' . $lastDate . '.', E_USER_ERROR);
+      }
+      $comment = inputString($input, 'comment', 255);
+      sqlQueryOrError(sprintf("UPDATE INVOICES SET MEMBER_HANDLED_DATE = '%s', MEMBER_HANDLED_COMMENT = %s, " .
+                              "MEMBER_HANDLED_BY_USER_ID = %d, MEMBER_HANDLED_TIME = NOW() WHERE INVOICE_ID = %d",
+                              $handledDate,
+                              invoiceSqlString($comment),
+                              $user_id,
+                              $invoice['INVOICE_ID']));
+      $historyComment = ($handledDate > $today ? 'Medlemmen har registrerat betalning i banken till ' : 'Medlemmen har betalat ') .
+                        $handledDate . '.' . ($comment != '' ? ' ' . $comment : '');
+      addInvoiceHistory($invoice['INVOICE_ID'], 'UNPAID', 'UNPAID', $paid, $paid,
+                        function_exists('mb_substr') ? mb_substr($historyComment, 0, 255) : substr($historyComment, 0, 255),
+                        null, $user_id);
+    }
+    $rows->invoices = loadInvoices($cINVOICE_SELECT . sprintf("WHERE i.INVOICE_ID = %d", $invoice['INVOICE_ID']));
     $counts = myInvoiceCounts($user_id);
     $rows->unpaidInvoices = $counts->unpaid;
     $rows->overdueInvoices = $counts->overdue;
@@ -766,7 +840,9 @@ switch ($input->iType)
       $newPaid = invoiceMoney($oldPaid + $payment);
       // A payment gets the date, nothing paid has no date, a refund keeps the date of the payment
       $paidDateSql = $newPaid <= 0 ? "NULL" : ($payment > 0 ? ($eventDate == date('Y-m-d') ? "NOW()" : "'" . $eventDate . "'") : "PAID_DATE");
-      sqlQueryOrError(sprintf("UPDATE INVOICES SET STATUS = '%s', PAID_AMOUNT = %s, PAID_DATE = %s WHERE INVOICE_ID = %d",
+      // The mark of the member as handled is checked now, it is still in the history
+      sqlQueryOrError(sprintf("UPDATE INVOICES SET STATUS = '%s', PAID_AMOUNT = %s, PAID_DATE = %s, MEMBER_HANDLED_DATE = NULL, " .
+                              "MEMBER_HANDLED_COMMENT = NULL, MEMBER_HANDLED_BY_USER_ID = NULL, MEMBER_HANDLED_TIME = NULL WHERE INVOICE_ID = %d",
                               $newStatus,
                               moneyString($newPaid),
                               $paidDateSql,
@@ -783,7 +859,9 @@ switch ($input->iType)
       trigger_error('Välj minst en faktura.', E_USER_ERROR);
     }
     $rows->reminders = array();
-    $result = sqlQueryOrError($cINVOICE_SELECT . "WHERE i.STATUS = 'UNPAID' AND i.INVOICE_ID IN (" . implode(',', $invoiceIds) . ")");
+    // Not the invoices the member has marked as handled (paid or a payment registered in the bank)
+    $result = sqlQueryOrError($cINVOICE_SELECT . "WHERE i.STATUS = 'UNPAID' AND i.MEMBER_HANDLED_DATE IS NULL AND i.INVOICE_ID IN (" .
+                              implode(',', $invoiceIds) . ")");
     $invoices = array();
     while ($row = \db\mysql_fetch_assoc($result))
     {

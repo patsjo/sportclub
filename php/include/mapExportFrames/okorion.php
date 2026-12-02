@@ -96,7 +96,10 @@ class MapExportFrame_okorion
       'mapY' => $y,
       'mapWidth' => $width - self::MARGIN - self::SIDE_WIDTH * $f - $x,
       // To where the waves are flat, the waves are drawn over the map
-      'mapHeight' => $height - self::MARGIN - self::WAVES_HEIGHT * $f - $y
+      'mapHeight' => $height - self::MARGIN - self::WAVES_HEIGHT * $f - $y,
+      // The copyright above the tops of the waves (3.5 mm over the flat part)
+      'attributionRight' => $width - self::MARGIN - self::SIDE_WIDTH * $f - 1,
+      'attributionBottom' => $height - self::MARGIN - self::WAVES_HEIGHT * $f - 4.2 * $f
     );
   }
 

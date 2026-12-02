@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { IMapPrices } from '../../models/mapExportModel';
+import { IMapPrices, IMapVectorTiles } from '../../models/mapExportModel';
 import { drawnBox } from './pngCourseUpload';
 import {
   findLayout,
   formatMegabytes,
+  formatYears,
+  drawnYearsText,
+  formatAreaPercent,
+  lowestOldPrice,
+  pagePriceGroups,
+  yearColor,
   frameName,
+  pageEstimate,
   pageMegabytes,
   dpi,
   effectiveZoom,
@@ -122,6 +129,35 @@ describe('pageMegabytes', () => {
     expect(pageMegabytes(a4, 18, 10000, 56.14)).toBeGreaterThan(28);
     expect(pageMegabytes(a4, 18, 10000, 56.14)).toBeLessThan(40);
   });
+  // The vector tiles of zoom 15 around Karlskrona, every tile 100 kB
+  const tileSize = (2 * Math.PI * 6378137) / Math.pow(2, 15);
+  const vectorTiles = (cells: number, percent: number): IMapVectorTiles => {
+    const tiles: IMapVectorTiles['tiles'] = [];
+    for (let x = 17900; x < 17920; x++) for (let y = 10300; y < 10330; y++) tiles.push([x, y, 100, cells, percent]);
+    return { layerId: 'map', zoom: 15, minZoom: 17, tiles };
+  };
+  const lng = (17900 * 360) / Math.pow(2, 15) - 180 + (10 * 360) / Math.pow(2, 15);
+  const lat = latOf(Math.PI * 6378137 - 10315 * tileSize);
+  it('counts every vector tile the page touches and no PNG tiles under covered cells', () => {
+    const covered = pageEstimate(a4, 18, 10000, lat, lng, vectorTiles(64, 100));
+    expect(covered.vectorShare).toBe(1);
+    // An A4 page at 1:10 000 touches 3-4 tiles across and 4-5 down
+    expect(covered.megabytes).toBeGreaterThan((12 * 100 + 50) / 1024);
+    expect(covered.megabytes).toBeLessThan((20 * 100 + 50) / 1024 + 0.001);
+    const half = pageEstimate(a4, 18, 10000, lat, lng, vectorTiles(0, 50));
+    expect(half.vectorShare).toBeCloseTo(0.5);
+    expect(half.megabytes).toBeCloseTo(pageMegabytes(a4, 18, 10000, lat) + covered.megabytes - 50 / 1024);
+  });
+  it('uses the PNG tiles under the zoom level of the vector maps and away from them', () => {
+    expect(pageEstimate(a4, 16, 10000, lat, lng, vectorTiles(64, 100))).toEqual({
+      megabytes: pageMegabytes(a4, 16, 10000, lat),
+      vectorShare: 0
+    });
+    expect(pageEstimate(a4, 18, 10000, lat, lng + 1, vectorTiles(64, 100)).vectorShare).toBe(0);
+    expect(pageEstimate(a4, 18, 10000, lat, lng + 1, vectorTiles(64, 100)).megabytes).toBeCloseTo(
+      pageMegabytes(a4, 18, 10000, lat)
+    );
+  });
   it('formats with one decimal under 10 MB', () => {
     expect(formatMegabytes(3.44, 'sv')).toBe('3,4');
     expect(formatMegabytes(31.6, 'sv')).toBe('32');
@@ -209,5 +245,55 @@ describe('drawnBox', () => {
     pixels[(0 * width + 3) * 4 + 3] = 5;
     expect(drawnBox(pixels, width, height)).toEqual({ x0: 1, y0: 1, x1: 3, y1: 3 });
     expect(drawnBox(new Uint8ClampedArray(width * height * 4), width, height)).toBeUndefined();
+  });
+});
+
+describe('the years of the maps', () => {
+  it('formats one year or a range', () => {
+    expect(formatYears({ from: 2008, to: 2024 })).toBe('2008–2024');
+    expect(formatYears([2019, 2019])).toBe('2019');
+  });
+
+  it('says between which years the maps are drawn', () => {
+    expect(drawnYearsText({ from: 1990, to: 2026 })).toEqual([
+      'mapExport.MapDrawnYears',
+      { from: 1990, to: 2026, year: 1990 }
+    ]);
+    expect(drawnYearsText({ from: 2019, to: 2019 }, 'Sprint')).toEqual([
+      'mapExport.MapDrawnYearLayer',
+      { from: 2019, to: 2019, year: 2019, map: 'Sprint' }
+    ]);
+  });
+
+  it('formats the newer part of the area', () => {
+    expect(formatAreaPercent(34.6)).toBe('35');
+    expect(formatAreaPercent(0.3)).toBe('<1');
+    expect(formatAreaPercent(99.6)).toBe('>99');
+    expect(formatAreaPercent(0)).toBe('0');
+    expect(formatAreaPercent(100)).toBe('100');
+  });
+
+  it('groups the pages by older maps and price, the older first', () => {
+    expect(pagePriceGroups([false, true, true, false], [50, 30, 30, 50])).toEqual([
+      { old: true, pages: [2, 3], amount: 30 },
+      { old: false, pages: [1, 4], amount: 50 }
+    ]);
+    expect(pagePriceGroups([], [40])).toEqual([{ old: false, pages: [1], amount: 40 }]);
+  });
+
+  it('takes the lowest older price of what is sold', () => {
+    const old: IMapPrices = {
+      BASE: { A4: { available: true, base: 20, copy: 10 }, A3: { available: true, base: 35, copy: 20 } },
+      GOOD: { A4: { available: true, base: 40, copy: 10 }, A3: { available: true, base: 5, copy: 0 } }
+    };
+    // GOOD A3 isn't sold, its older price doesn't count
+    expect(lowestOldPrice(prices, old)).toBe(20);
+  });
+
+  it('colours the oldest blue and the newest red', () => {
+    expect(yearColor(2008, 2008, 2024)).toBe('hsl(220, 75%, 45%)');
+    expect(yearColor(2024, 2008, 2024)).toBe('hsl(0, 75%, 45%)');
+    expect(yearColor(2020, 2020, 2020)).toBe('hsl(0, 75%, 45%)');
+    expect(yearColor(2016, 2008, 2024, 0.2)).toBe('hsla(110, 75%, 45%, 0.2)');
   });
 });

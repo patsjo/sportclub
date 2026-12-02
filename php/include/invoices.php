@@ -69,12 +69,27 @@ function myInvoiceCounts($iUserId)
   {
     return $counts;
   }
+  $sql = "SELECT COUNT(*) AS unpaid, SUM(CASE WHEN b.DUE_DATE < CURDATE() THEN 1 ELSE 0 END) AS overdue, " .
+         "MIN(b.DUE_DATE) AS next_due_date " .
+         "FROM INVOICES i INNER JOIN INVOICE_BATCHES b ON (i.BATCH_ID = b.BATCH_ID) " .
+         "WHERE i.STATUS = 'UNPAID' AND " . myInvoicesWhere($iUserId);
   try
   {
-    $result = \db\mysql_query("SELECT COUNT(*) AS unpaid, SUM(CASE WHEN b.DUE_DATE < CURDATE() THEN 1 ELSE 0 END) AS overdue, " .
-                              "MIN(b.DUE_DATE) AS next_due_date " .
-                              "FROM INVOICES i INNER JOIN INVOICE_BATCHES b ON (i.BATCH_ID = b.BATCH_ID) " .
-                              "WHERE i.STATUS = 'UNPAID' AND " . myInvoicesWhere($iUserId));
+    // Not the invoices the member has marked as handled (paid or a payment registered in the bank), all of them
+    // when the column is missing (the patch isn't run)
+    $result = false;
+    try
+    {
+      $result = \db\mysql_query($sql . " AND i.MEMBER_HANDLED_DATE IS NULL");
+    }
+    catch (\Throwable $e)
+    {
+      $result = false;
+    }
+    if (!$result)
+    {
+      $result = \db\mysql_query($sql);
+    }
     if ($result)
     {
       $row = \db\mysql_fetch_assoc($result);

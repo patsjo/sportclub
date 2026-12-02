@@ -7,7 +7,11 @@
 -- # INVOICES         one per recipient: a user, a          #
 -- #                  competitor or a family. STATUS        #
 -- #                  UNPAID, PAID, OVERPAID, CANCELLED or  #
--- #                  REFUNDED.                             #
+-- #                  REFUNDED. MEMBER_HANDLED_* the member  #
+-- #                  marked it as handled: paid on, or a   #
+-- #                  payment registered in the bank for,   #
+-- #                  MEMBER_HANDLED_DATE (cleared when the #
+-- #                  economy responsible sets the status). #
 -- # INVOICE_ROWS     the specification, e.g. the races.   #
 -- # INVOICE_HISTORY  every change of the status, by whom  #
 -- #                  (CHANGED_BY_USER_ID NULL = Swish),    #
@@ -48,6 +52,10 @@ CREATE TABLE IF NOT EXISTS INVOICES
     PAID_DATE DATETIME DEFAULT NULL,
     REMINDERS INT UNSIGNED NOT NULL DEFAULT 0,
     LAST_REMINDER_DATE DATETIME DEFAULT NULL,
+    MEMBER_HANDLED_DATE DATE DEFAULT NULL,
+    MEMBER_HANDLED_COMMENT VARCHAR(255) DEFAULT NULL,
+    MEMBER_HANDLED_BY_USER_ID INT UNSIGNED DEFAULT NULL,
+    MEMBER_HANDLED_TIME DATETIME DEFAULT NULL,
     PRIMARY KEY (INVOICE_ID),
     INDEX IDX_INVOICES_BATCH (BATCH_ID),
     INDEX IDX_INVOICES_USER (USER_ID),

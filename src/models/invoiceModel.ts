@@ -40,7 +40,24 @@ export interface IInvoice {
   isOverdue: boolean;
   /** The number of email addresses a reminder is sent to, no reminder without any */
   reminderEmails: number;
+  /**
+   * Marked as handled by a member (YYYY-MM-DD): paid on the date, or a payment registered in the bank for the date
+   * (in the future). Cleared when the economy responsible sets the status. Missing from an older server.
+   */
+  memberHandledDate?: string | null;
+  memberHandledComment?: string | null;
+  /** Who marked it */
+  memberHandledBy?: string | null;
+  /** When it was marked */
+  memberHandledTime?: string | null;
   rows: IInvoiceRow[];
+}
+
+export interface IMarkHandledResponse {
+  invoices: IInvoice[];
+  unpaidInvoices: number;
+  overdueInvoices: number;
+  nextInvoiceDueDate?: string | null;
 }
 
 export interface IInvoiceBatch {

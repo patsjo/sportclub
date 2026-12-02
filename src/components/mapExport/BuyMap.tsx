@@ -1,8 +1,17 @@
-import { CopyOutlined, DeleteOutlined, DownloadOutlined, EnvironmentOutlined, PlusOutlined } from '@ant-design/icons';
+import {
+  CalendarOutlined,
+  CopyOutlined,
+  DeleteOutlined,
+  DownloadOutlined,
+  EnvironmentOutlined,
+  PlusOutlined,
+  RightOutlined
+} from '@ant-design/icons';
 import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Col,
   Empty,
   Form,
@@ -24,19 +33,24 @@ import { useTranslation } from 'react-i18next';
 import { styled } from 'styled-components';
 import {
   IMapCourse,
+  IMapLayerYears,
+  IMapYears,
   IMapExportConfigResponse,
   IMapOrderRequest,
   IMapOrderStatus,
   IMapPackage,
   IMapPreviewResponse,
+  IMapQuoteItem,
   IMapQuoteResponse,
+  IMyMapOrdersResponse,
+  mapExportNewMinPercent,
   MapOrientation,
   MapOrientationChoice,
-  MapPaper,
-  MapQuality,
   mapOrientations,
+  MapPaper,
   mapPapers,
-  mapQualities
+  mapQualities,
+  MapQuality
 } from '../../models/mapExportModel';
 import { PostJsonData } from '../../utils/api';
 import { useMobxStore } from '../../utils/mobxStore';
@@ -55,10 +69,17 @@ import {
   findTileLayer,
   formatMegabytes,
   formatScale,
+  drawnYearsText,
+  formatAreaPercent,
+  formatYears,
   frameName,
+  gridEstimate,
+  IPageEstimate,
+  lowestOldPrice,
   lowestPrice,
   mapPrice,
-  pageMegabytes,
+  pageEstimate,
+  pagePriceGroups,
   sharpnessDpi
 } from './mapExportHelper';
 import { IStoredMapOrder, removeStoredMapOrder, storedMapOrders, storeMapOrder } from './mapExportStorage';
@@ -77,11 +98,61 @@ interface ICourseChoice {
   copies: number;
 }
 
+// Looks like something to click: a shadow, lifted under the mouse, and a button at the bottom
 const ProductCard = styled(Card)<{ $selected: boolean }>`
   height: 100%;
+  display: flex;
+  flex-direction: column;
   cursor: pointer;
-  border-color: ${props => (props.$selected ? '#5882e4' : undefined)};
-  box-shadow: ${props => (props.$selected ? '0 0 0 2px rgba(88, 130, 228, 0.4)' : 'none')};
+  border-color: ${props => (props.$selected ? '#5882e4' : '#d9d9d9')};
+  box-shadow: ${props =>
+    props.$selected
+      ? '0 0 0 2px rgba(88, 130, 228, 0.4)'
+      : '0 1px 3px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04)'};
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s,
+    transform 0.2s;
+  &:hover {
+    border-color: #5882e4;
+    box-shadow: 0 4px 14px rgba(88, 130, 228, 0.28);
+    transform: translateY(-2px);
+  }
+  &:active {
+    transform: translateY(0);
+  }
+  .ant-card-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+`;
+
+const CardFooter = styled.div`
+  margin-top: auto;
+  padding-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+`;
+
+// When the maps are drawn, clearly in the first step
+const YearsLine = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #f0f5ff;
+  color: #1d39c4;
+  font-weight: 600;
+`;
+
+const YearsNote = styled.span`
+  font-weight: normal;
 `;
 
 const Rows = styled.div`
@@ -140,6 +211,8 @@ const BuyMap = observer(() => {
   const [step, setStep] = useState<StepKey>('product');
   const [packageId, setPackageId] = useState<number | null>();
   const [quality, setQuality] = useState<MapQuality>('BASE');
+  // OpenStreetMap where the orienteering map isn't drawn (chosen by the buyer)
+  const [osm, setOsm] = useState(false);
   // The map without a course
   const [chosenLayerId, setChosenLayerId] = useState<string>();
   const [paper, setPaper] = useState<MapPaper>('A4');
@@ -165,6 +238,11 @@ const BuyMap = observer(() => {
   const [orderError, setOrderError] = useState<string>();
   const [paying, setPaying] = useState(false);
   const [stored, setStored] = useState<IStoredMapOrder[]>(() => (url ? storedMapOrders(url) : []));
+  // The maps of the person who is logged in, from the server (any device, any of the logins of the person)
+  const loginKey = sessionModel.loggedIn ? `user${sessionModel.id}` : sessionModel.isGuest ? 'guest' : '';
+  const [myMaps, setMyMaps] = useState<{ loginKey: string; orders: IStoredMapOrder[] }>();
+  const [myMapsError, setMyMapsError] = useState<{ loginKey: string; error: string }>();
+  const [myMapsReload, setMyMapsReload] = useState(0);
 
   useEffect(() => {
     globalStateModel.setGraphics(['calendar', 'event'], []);
@@ -191,6 +269,36 @@ const BuyMap = observer(() => {
 
   const frames = config?.frames ?? [];
   const frameId = chosenFrame && frames.includes(chosenFrame) ? chosenFrame : frames[0];
+
+  // The maps of this browser that have no person yet are saved to the person who is logged in
+  useEffect(() => {
+    if (!url || !loginKey) return;
+    let cancelled = false;
+    const browserOrders = storedMapOrders(url).map(o => ({ orderId: o.orderId, token: o.token }));
+    post<IMyMapOrdersResponse>({ iType: 'MY_ORDERS', stored: browserOrders })
+      .then(response => {
+        if (cancelled || !response) return;
+        setMyMaps({ loginKey, orders: response.orders.map(o => ({ ...o, url })) });
+        setMyMapsError(undefined);
+      })
+      .catch(e => {
+        if (!cancelled) setMyMapsError({ loginKey, error: t('mapExport.MyMapsFailed', { url, error: errorText(e) }) });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [url, loginKey, myMapsReload, post, t]);
+  const accountOrders = loginKey && myMaps?.loginKey === loginKey ? myMaps.orders : undefined;
+  // The maps of the person and the maps of this browser that aren't the person's, the newest first
+  const purchases = useMemo(() => {
+    const list = [
+      ...(accountOrders ?? []).map(o => ({ ...o, onlyHere: false })),
+      ...stored
+        .filter(o => !accountOrders?.some(a => a.orderId === o.orderId))
+        .map(o => ({ ...o, onlyHere: !!accountOrders }))
+    ];
+    return list.sort((a, b) => b.creDate.localeCompare(a.creDate) || b.orderId - a.orderId);
+  }, [accountOrders, stored]);
 
   const mapPackage: IMapPackage | undefined = config?.packages.find(p => p.packageId === packageId);
   // The maps that can be bought, a package has its own
@@ -230,10 +338,12 @@ const BuyMap = observer(() => {
     download: t('mapExport.StepDownload')
   };
 
+  const withOsm = !!config?.osm && osm;
   const request: IMapOrderRequest | undefined = mapPackage
     ? choices.length > 0
       ? {
           quality,
+          osm: withOsm,
           items: choices.map(choice => ({
             layerId: mapPackage.layerId,
             packageId: mapPackage.packageId,
@@ -250,6 +360,7 @@ const BuyMap = observer(() => {
     : center
       ? {
           quality,
+          osm: withOsm,
           items: [
             {
               layerId,
@@ -383,6 +494,8 @@ const BuyMap = observer(() => {
           creDate: status.creDate
         });
         setStored(storedMapOrders(url));
+        // The new map is the person's too
+        setMyMapsReload(n => n + 1);
       }
       setOrder(status);
       setStep('download');
@@ -447,12 +560,54 @@ const BuyMap = observer(() => {
 
   const qualityZoom = (q: MapQuality) => config.qualities.find(x => x.quality === q)?.zoom ?? 16;
 
+  // When the maps are drawn (the areas of the administrator), per map when the club sells more than one
+  const layerTitle = (id: string) => layers.find(l => l.id === id)?.title ?? id;
+  const layerYears = (config.mapYears ?? []).filter(y => layers.length === 0 || layers.some(l => l.id === y.layerId));
+  // The years, and under them how much of the area is newer than the break year
+  const yearsLines = (lines: { text: string; note?: string }[]) =>
+    lines.map(line => (
+      <YearsLine key={line.text}>
+        <CalendarOutlined />
+        <span>
+          {line.text}
+          {line.note ? (
+            <>
+              <br />
+              <YearsNote>{line.note}</YearsNote>
+            </>
+          ) : null}
+        </span>
+      </YearsLine>
+    ));
+  const yearsText = (years: IMapYears, map?: string) => {
+    const [key, values] = drawnYearsText(years, map);
+    return t(key, values);
+  };
+  const newerNote = (years: IMapLayerYears) =>
+    config.oldPrices && years.newerPercent !== undefined && years.newerPercent !== null
+      ? t('mapExport.NewerShare', {
+          percent: formatAreaPercent(years.newerPercent),
+          year: config.oldPrices.breakYear
+        })
+      : undefined;
+  const oneMap = layerYears.length === 1 && layers.length <= 1;
+  const mapYearsTexts = layerYears.map(y => ({
+    text: yearsText(y, oneMap ? undefined : layerTitle(y.layerId)),
+    note: newerNote(y)
+  }));
+  const oldPrices = config.oldPrices ?? undefined;
+  const oldLowest = oldPrices ? lowestOldPrice(config.prices, oldPrices.prices) : undefined;
+  const chooseButton = (
+    <Button type="primary" icon={<RightOutlined />} iconPlacement="end">
+      {t('mapExport.Choose')}
+    </Button>
+  );
+
   const productStep = (
     <>
       <Row gutter={[12, 12]}>
         <Col xs={24} sm={12} lg={8}>
           <ProductCard
-            hoverable
             $selected={packageId === null}
             title={
               <Space>
@@ -462,58 +617,86 @@ const BuyMap = observer(() => {
             }
             onClick={() => chooseProduct(null)}
           >
-            <Typography.Paragraph>{t('mapExport.MapOnlyInfo')}</Typography.Paragraph>
-            <Typography.Text strong>{priceText(config.prices)}</Typography.Text>
+            <Typography.Text>{t('mapExport.MapOnlyInfo')}</Typography.Text>
+            {yearsLines(mapYearsTexts)}
+            <CardFooter>
+              <Space vertical size={0}>
+                <Typography.Text strong>{priceText(config.prices)}</Typography.Text>
+                {oldPrices && oldLowest !== undefined ? (
+                  <Typography.Text type="secondary">
+                    {t('mapExport.OldPriceFrom', {
+                      year: oldPrices.breakYear,
+                      price: oldLowest === 0 ? t('mapExport.Free') : formatMoney(oldLowest)
+                    })}
+                  </Typography.Text>
+                ) : null}
+              </Space>
+              {chooseButton}
+            </CardFooter>
           </ProductCard>
         </Col>
         {config.packages.map(p => (
           <Col key={p.packageId} xs={24} sm={12} lg={8}>
             <ProductCard
-              hoverable
               $selected={packageId === p.packageId}
               title={p.title}
               extra={<Tag>{t('mapExport.TrainingPackage')}</Tag>}
               onClick={() => chooseProduct(p.packageId)}
             >
-              {p.description ? <Typography.Paragraph>{p.description}</Typography.Paragraph> : null}
-              <Typography.Paragraph type="secondary">
+              {p.description ? <Typography.Text>{p.description}</Typography.Text> : null}
+              <Typography.Text type="secondary">
                 {t('mapExport.Courses', { count: p.courses.length })} · {formatScale(p.scale)}
-              </Typography.Paragraph>
-              <Typography.Text strong>{priceText(p.prices)}</Typography.Text>
+              </Typography.Text>
+              {p.years ? yearsLines([{ text: yearsText(p.years) }]) : null}
+              <CardFooter>
+                <Typography.Text strong>{priceText(p.prices)}</Typography.Text>
+                {chooseButton}
+              </CardFooter>
             </ProductCard>
           </Col>
         ))}
       </Row>
-      {stored.length > 0 ? (
+      {purchases.length > 0 || (myMapsError && myMapsError.loginKey === loginKey) ? (
         <>
           <Typography.Title level={5} style={{ marginTop: 24 }}>
-            {t('mapExport.MyPurchases')}
+            {accountOrders ? t('mapExport.MyMaps') : t('mapExport.MyPurchases')}
           </Typography.Title>
+          <Typography.Paragraph type="secondary">
+            {accountOrders ? t('mapExport.MyMapsInfo') : loginKey ? null : t('mapExport.MyPurchasesLoginHint')}
+          </Typography.Paragraph>
+          {myMapsError && myMapsError.loginKey === loginKey ? (
+            <Alert showIcon type="warning" title={myMapsError.error} style={{ marginBottom: 8 }} />
+          ) : null}
           {orderError ? <Alert showIcon type="error" title={orderError} /> : null}
           <Rows>
-            {stored.map(item => (
+            {purchases.map(item => (
               <RowItem key={item.orderId}>
                 <div style={{ flex: '1 1 200px', minWidth: 0 }}>
                   <Typography.Text strong>
                     {item.orderCode} · {item.creDate.substring(0, 10)}
                   </Typography.Text>
+                  {item.onlyHere ? <Tag style={{ marginLeft: 8 }}>{t('mapExport.OnlyThisDevice')}</Tag> : null}
                   <br />
                   <Typography.Text type="secondary">{item.title}</Typography.Text>
                 </div>
                 <Button size="small" icon={<DownloadOutlined />} onClick={() => openStored(item)}>
                   {t('mapExport.Download')}
                 </Button>
-                <Button
-                  size="small"
-                  type="text"
-                  icon={<DeleteOutlined />}
-                  aria-label={t('mapExport.RemovePurchase')}
-                  title={t('mapExport.RemovePurchase')}
-                  onClick={() => {
-                    removeStoredMapOrder(url, item.orderId);
-                    setStored(storedMapOrders(url));
-                  }}
-                />
+                {/* A map of the person stays on the server, only the list of this browser can be shortened */}
+                {stored.some(o => o.orderId === item.orderId) &&
+                !accountOrders?.some(o => o.orderId === item.orderId) ? (
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<DeleteOutlined />}
+                    aria-label={t('mapExport.RemovePurchase')}
+                    title={t('mapExport.RemovePurchase')}
+                    onClick={() => {
+                      removeStoredMapOrder(url, item.orderId);
+                      setStored(storedMapOrders(url));
+                    }}
+                  />
+                ) : null}
               </RowItem>
             ))}
           </Rows>
@@ -542,6 +725,15 @@ const BuyMap = observer(() => {
       />
     ) : null;
 
+  // OpenStreetMap where the orienteering map isn't drawn, when the server has it
+  const osmChoice = config.osm ? (
+    <Checkbox checked={osm} onChange={e => setOsm(e.target.checked)}>
+      <Typography.Text strong>{t('mapExport.Osm')}</Typography.Text>
+      <br />
+      <Typography.Text type="secondary">{t('mapExport.OsmInfo')}</Typography.Text>
+    </Checkbox>
+  ) : null;
+
   // The frame of the map, when the club has more than one: a page of each frame over the map, click one to choose it
   const frameChoice =
     frames.length > 1 ? (
@@ -555,14 +747,38 @@ const BuyMap = observer(() => {
       />
     ) : null;
 
-  // About how large a page of the PDF is
-  const pageSize = (forPaper: MapPaper, forOrientation: MapOrientation, zoom: number, forScale: number) => {
+  // The size of a page, and how much of the map is vector graphics (the OCAD maps), the rest PNG tiles
+  const estimateText = (estimate: IPageEstimate) => {
+    const mb = formatMegabytes(estimate.megabytes, i18n.language);
+    if (estimate.vectorShare <= 0) return t('mapExport.PageSize', { mb });
+    if (estimate.vectorShare >= 0.995) return t('mapExport.PageSizeAllVectors', { mb });
+    return t('mapExport.PageSizeVectors', { mb, percent: Math.max(1, Math.round(estimate.vectorShare * 100)) });
+  };
+
+  // About how large a page of the PDF is, where the page is (the vector maps are smaller): the given place, else the
+  // first course of the package that the server has placed or that has an extent, else the middle of the map
+  const vectors = config.vectors?.find(v => v.layerId === layerId);
+  const placedQuote = currentQuote?.response?.items.find(item => item.lng !== undefined && item.lat !== undefined);
+  const courseExtent = mapPackage?.courses.find(course => course.extent)?.extent;
+  const defaultPlace = mapPackage
+    ? placedQuote?.lng !== undefined && placedQuote.lat !== undefined
+      ? { lng: placedQuote.lng, lat: placedQuote.lat }
+      : courseExtent
+        ? { lng: (courseExtent.xmin + courseExtent.xmax) / 2, lat: (courseExtent.ymin + courseExtent.ymax) / 2 }
+        : undefined
+    : center;
+  const pageSize = (
+    forPaper: MapPaper,
+    forOrientation: MapOrientation,
+    zoom: number,
+    forScale: number,
+    place: { lng: number; lat: number } | undefined = defaultPlace
+  ) => {
     const forLayout = findLayout(config.layouts, forPaper, forOrientation, frameId);
-    return forLayout
-      ? t('mapExport.PageSize', {
-          mb: formatMegabytes(pageMegabytes(forLayout, zoom, forScale, centerLat), i18n.language)
-        })
-      : '';
+    if (!forLayout) return '';
+    const lng = place?.lng ?? clubModel.map?.center[0];
+    const lat = place?.lat ?? centerLat;
+    return estimateText(pageEstimate(forLayout, zoom, forScale, lat, lng, vectors));
   };
 
   const qualityChoice = (forScale: number, forPaper: MapPaper) => (
@@ -685,7 +901,10 @@ const BuyMap = observer(() => {
                   choice.paper,
                   quoteItem.orientation ?? 'PORTRAIT',
                   quoteItem.zoom ?? effectiveZoom(qualityZoom(quality), baseZoom, choice.scale, centerLat),
-                  choice.scale
+                  choice.scale,
+                  quoteItem.lng !== undefined && quoteItem.lat !== undefined
+                    ? { lng: quoteItem.lng, lat: quoteItem.lat }
+                    : undefined
                 )}
               </Typography.Text>
               {extraPages && onePage !== undefined ? (
@@ -720,6 +939,7 @@ const BuyMap = observer(() => {
           <Typography.Title level={5}>{t('mapExport.Quality')}</Typography.Title>
           {qualityChoice(choices[0]?.scale ?? mapPackage.scale, choices[0]?.paper ?? 'A4')}
           {qualityExamples(choices[0]?.scale ?? mapPackage.scale)}
+          {osmChoice ? <div style={{ marginTop: 12 }}>{osmChoice}</div> : null}
           <Typography.Title level={5} style={{ marginTop: 16 }}>
             {t('mapExport.ChooseCourses')}
           </Typography.Title>
@@ -776,6 +996,17 @@ const BuyMap = observer(() => {
     if (!price.available) return t('mapExport.NotForSale');
     return t('mapExport.PricePerPage', { base: formatMoney(price.base), copy: formatMoney(price.copy) });
   };
+  // A page with mostly maps up to the break year (the map without a course)
+  const oldPaperPrice = (forPaper: MapPaper, forQuality: MapQuality) => {
+    const price = oldPrices?.prices[forQuality][forPaper];
+    if (!oldPrices || !price || !prices[forQuality][forPaper].available) return null;
+    return t('mapExport.OldPricePerPage', {
+      year: oldPrices.breakYear,
+      percent: oldPrices.newMinPercent ?? mapExportNewMinPercent,
+      base: formatMoney(price.base),
+      copy: formatMoney(price.copy)
+    });
+  };
 
   const paperStep = (
     <Form layout="vertical" style={{ maxWidth: 640 }}>
@@ -783,11 +1014,19 @@ const BuyMap = observer(() => {
         <Form.Item label={t('mapExport.Map')}>
           <Radio.Group value={layerId} onChange={e => setChosenLayerId(e.target.value)}>
             <Space vertical>
-              {layers.map(l => (
-                <Radio key={l.id} value={l.id}>
-                  {l.title}
-                </Radio>
-              ))}
+              {layers.map(l => {
+                const years = config.mapYears?.find(y => y.layerId === l.id);
+                return (
+                  <Radio key={l.id} value={l.id}>
+                    {l.title}
+                    {years ? (
+                      <Typography.Text type="secondary">
+                        {` · ${t('mapExport.PageYears', { years: formatYears(years) })}`}
+                      </Typography.Text>
+                    ) : null}
+                  </Radio>
+                );
+              })}
             </Space>
           </Radio.Group>
         </Form.Item>
@@ -841,6 +1080,12 @@ const BuyMap = observer(() => {
                   </Typography.Text>
                   <br />
                   <Typography.Text>{paperPrice(paper, q)}</Typography.Text>
+                  {oldPaperPrice(paper, q) ? (
+                    <>
+                      <br />
+                      <Typography.Text>{oldPaperPrice(paper, q)}</Typography.Text>
+                    </>
+                  ) : null}
                   {prices[q][paper].available ? (
                     <>
                       <br />
@@ -854,6 +1099,7 @@ const BuyMap = observer(() => {
         </Radio.Group>
         {qualityExamples(scale, paper)}
       </Form.Item>
+      {osmChoice ? <Form.Item>{osmChoice}</Form.Item> : null}
       <Form.Item
         label={t('mapExport.MapTitle')}
         validateStatus={mapTitleTooLong ? 'error' : undefined}
@@ -870,6 +1116,18 @@ const BuyMap = observer(() => {
   );
 
   const mapQuote = currentQuote?.response?.items[0];
+  // The years of the maps of each page, and an older map (its price) when there is a break year
+  const pageNote = (item: IMapQuoteItem | undefined, index: number) => {
+    const years = item?.pageYears?.[index];
+    return [
+      years ? t('mapExport.PageYears', { years: formatYears(years) }) : '',
+      oldPrices && item?.pageOld?.[index] ? t('mapExport.OldMap') : ''
+    ]
+      .filter(text => text)
+      .join(' · ');
+  };
+  const pageNotes = (item: IMapQuoteItem | undefined) =>
+    item?.pageAmounts ? item.pageAmounts.map((_, index) => pageNote(item, index)) : undefined;
   const extentStep =
     layout && center ? (
       <Space vertical style={{ width: '100%' }} size="small">
@@ -889,13 +1147,31 @@ const BuyMap = observer(() => {
             onChange={rows => setGrid(previous => ({ ...previous, rows }))}
           />
           <Typography.Text strong>
+            {/* The server knows the price of each page (older maps), until it answers the price of the map */}
             {`= ${t('mapExport.PageCount', { count: grid.cols * grid.rows })}, ${formatMoney(
-              mapPrice(prices, quality, paper, grid.cols * grid.rows, 1) ?? 0
+              mapQuote && !mapQuote.error && mapQuote.amount !== undefined
+                ? mapQuote.amount
+                : (mapPrice(prices, quality, paper, grid.cols * grid.rows, copies) ?? 0)
             )}`}
           </Typography.Text>
           {!currentQuote ? <Spin size="small" /> : null}
         </Space>
         <Typography.Text type="secondary">{t('mapExport.PagesInfo', { overlap: config.overlapMm })}</Typography.Text>
+        <Typography.Text type="secondary">
+          {estimateText(
+            gridEstimate(
+              layout,
+              mapQuote?.zoom ?? effectiveZoom(qualityZoom(quality), baseZoom, scale, center.lat),
+              scale,
+              center.lng,
+              center.lat,
+              grid.cols,
+              grid.rows,
+              config.overlapMm,
+              vectors
+            )
+          )}
+        </Typography.Text>
         {mapQuote?.error ? <Alert showIcon type="error" title={mapQuote.error} /> : null}
         {currentQuote?.error ? <Alert showIcon type="error" title={currentQuote.error} /> : null}
         <ExtentMap
@@ -909,6 +1185,7 @@ const BuyMap = observer(() => {
           overlapMm={config.overlapMm}
           circleMm={6}
           coverage={mapQuote?.coverage}
+          pageNotes={pageNotes(mapQuote)}
           noMapText={t('mapExport.NoMap')}
           onMove={(lng, lat) => setCenter({ lng, lat })}
         />
@@ -920,10 +1197,56 @@ const BuyMap = observer(() => {
   const amount = currentQuote?.response?.amount;
   // An administrator doesn't pay, and doesn't need Swish
   const payDisabled = !quoteOk || amount === undefined || (amount > 0 && !config.swishEnabled && !config.isAdmin);
-  const price = prices[quality][paper];
+  // The pages of the map grouped by the older maps or not: one group has one price per page, the calculation is shown
+  const groups =
+    !mapPackage && mapQuote?.pageAmounts && !mapQuote.error
+      ? pagePriceGroups(mapQuote.pageOld ?? [], mapQuote.pageAmounts)
+      : [];
+  const price =
+    groups.length === 1 && groups[0].old && oldPrices ? oldPrices.prices[quality][paper] : prices[quality][paper];
+  // The price of each page when the older maps cost less
+  const pagePrices =
+    !mapPackage && oldPrices && mapQuote?.pageAmounts && !mapQuote.error ? (
+      <div>
+        <Typography.Text strong>{t('mapExport.PagePrices')}</Typography.Text>
+        <Rows style={{ margin: '4px 0' }}>
+          {mapQuote.pageAmounts.map((pageAmount, index) => {
+            const years = mapQuote.pageYears?.[index];
+            const old = !!mapQuote.pageOld?.[index];
+            // Not shown when (almost) nothing is newly drawn
+            const newer = mapQuote.pageNewer?.[index];
+            return (
+              <RowItem key={index}>
+                <Typography.Text style={{ flex: '1 1 160px' }}>
+                  {t('mapExport.PageN', { page: index + 1 })}
+                  {years ? (
+                    <Typography.Text type="secondary">
+                      {` · ${t('mapExport.PageYears', { years: formatYears(years) })}`}
+                    </Typography.Text>
+                  ) : null}
+                  {newer != null && newer >= 1 ? (
+                    <Typography.Text type="secondary">
+                      {` · ${t('mapExport.PageNewer', { percent: formatAreaPercent(newer) })}`}
+                    </Typography.Text>
+                  ) : null}
+                </Typography.Text>
+                <Tag color={old ? 'green' : 'blue'}>{old ? t('mapExport.OldMap') : t('mapExport.NewMap')}</Tag>
+                <Typography.Text strong>{formatMoney(pageAmount)}</Typography.Text>
+              </RowItem>
+            );
+          })}
+        </Rows>
+        <Typography.Text type="secondary">
+          {t('mapExport.OldMapsInfo', {
+            year: oldPrices.breakYear,
+            percent: oldPrices.newMinPercent ?? mapExportNewMinPercent
+          })}
+        </Typography.Text>
+      </div>
+    ) : null;
   const payStep = (
     <Row gutter={[24, 16]}>
-      <Col xs={24} md={12} style={{ display: 'flex', justifyContent: 'center' }}>
+      <Col xs={24} md={12} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
         {previewError ? (
           <Alert showIcon type="error" title={previewError} />
         ) : preview ? (
@@ -933,6 +1256,9 @@ const BuyMap = observer(() => {
         ) : (
           <Spin size="large" style={{ margin: 48 }} />
         )}
+        {preview?.warnings?.map(warning => (
+          <Alert key={warning} showIcon type="warning" title={warning} style={{ width: '100%' }} />
+        ))}
       </Col>
       <Col xs={24} md={12}>
         <Space vertical size="middle" style={{ width: '100%' }}>
@@ -966,9 +1292,10 @@ const BuyMap = observer(() => {
             type="info"
             title={mapPackage ? t('mapExport.CopiesInfoItems') : t('mapExport.CopiesInfo', { copies })}
           />
+          {pagePrices}
           {amount !== undefined ? (
             <div>
-              {!mapPackage && price.available ? (
+              {!mapPackage && price.available && groups.length <= 1 ? (
                 <Typography.Text type="secondary">
                   {t('mapExport.PriceCalculation', {
                     pages: grid.cols * grid.rows,

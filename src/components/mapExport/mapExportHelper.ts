@@ -6,6 +6,8 @@ import {
   ICourseControl,
   IMapLayout,
   IMapPrices,
+  IMapVectorTiles,
+  IMapYears,
   MapOrientation,
   MapPaper,
   MapQuality
@@ -42,14 +44,104 @@ export const sharpnessDpi = (zoom: number, scale: number, lat: number) =>
  */
 const pdfBytesPerPixel: Record<number, number> = { 14: 1.8, 15: 1.5, 16: 1.2, 17: 0.9, 18: 0.8 };
 
-/** About how large one page of the PDF is (MB), the map of the layout at the zoom level and the scale, and the frame */
-export const pageMegabytes = (layout: IMapLayout, zoom: number, scale: number, lat: number) => {
-  const metersPerPixel = resolution(zoom) * Math.cos((lat * Math.PI) / 180);
-  const pixels =
-    ((layout.mapWidth * scale) / 1000 / metersPerPixel) * ((layout.mapHeight * scale) / 1000 / metersPerPixel);
-  const bytesPerPixel = pdfBytesPerPixel[zoom] ?? (zoom < 14 ? pdfBytesPerPixel[14] : pdfBytesPerPixel[18]);
-  return (pixels * bytesPerPixel + 50 * 1024) / (1024 * 1024);
+const vectorTileLookups = new WeakMap<IMapVectorTiles, Map<string, [number, number, number]>>();
+
+/** The vector tiles by "x/y": [kB, covered cells, covered percent] */
+const vectorTileLookup = (vectors: IMapVectorTiles) => {
+  let lookup = vectorTileLookups.get(vectors);
+  if (!lookup) {
+    lookup = new Map(vectors.tiles.map(([x, y, kB, cells, percent]) => [`${x}/${y}`, [kB, cells, percent]]));
+    vectorTileLookups.set(vectors, lookup);
+  }
+  return lookup;
 };
+
+export interface IPageEstimate {
+  /** About how large the page of the PDF is */
+  megabytes: number;
+  /** How much of the map of the page is vector graphics (0-1) */
+  vectorShare: number;
+}
+
+/**
+ * About how large one page of the PDF is (MB), the map of the layout at the zoom level and the scale, and the frame.
+ * With the vector maps of the layer and the middle of the page (lng, lat), the zoom levels from their minZoom: every
+ * vector tile the page touches is in the PDF, the PNG tiles only outside the cells the vector maps cover.
+ */
+export const pageEstimate = (
+  layout: IMapLayout,
+  zoom: number,
+  scale: number,
+  lat: number,
+  lng?: number,
+  vectors?: IMapVectorTiles
+): IPageEstimate => {
+  const metersPerPixel = resolution(zoom) * Math.cos((lat * Math.PI) / 180);
+  let pixels =
+    ((layout.mapWidth * scale) / 1000 / metersPerPixel) * ((layout.mapHeight * scale) / 1000 / metersPerPixel);
+  let vectorBytes = 0;
+  let vectorShare = 0;
+  if (vectors && lng !== undefined && zoom >= vectors.minZoom) {
+    const metersPerMm = scale / 1000 / Math.cos((lat * Math.PI) / 180);
+    const width = layout.mapWidth * metersPerMm;
+    const height = layout.mapHeight * metersPerMm;
+    const left = mercatorX(lng) - width / 2;
+    const top = mercatorY(lat) + height / 2;
+    const size = (2 * halfWorld) / Math.pow(2, vectors.zoom);
+    const lookup = vectorTileLookup(vectors);
+    let cellArea = 0;
+    let coverArea = 0;
+    for (let ty = Math.floor((halfWorld - top) / size); ty <= Math.floor((halfWorld - top + height) / size); ty++)
+      for (let tx = Math.floor((left + halfWorld) / size); tx <= Math.floor((left + width + halfWorld) / size); tx++) {
+        const tile = lookup.get(`${tx}/${ty}`);
+        if (!tile) continue;
+        vectorBytes += tile[0] * 1024;
+        const tileLeft = tx * size - halfWorld;
+        const tileTop = halfWorld - ty * size;
+        const overlapX = Math.min(tileLeft + size, left + width) - Math.max(tileLeft, left);
+        const overlapY = Math.min(tileTop, top) - Math.max(tileTop - size, top - height);
+        if (overlapX > 0 && overlapY > 0) {
+          cellArea += (overlapX * overlapY * tile[1]) / 64;
+          coverArea += (overlapX * overlapY * tile[2]) / 100;
+        }
+      }
+    pixels *= Math.max(0, 1 - cellArea / (width * height));
+    vectorShare = Math.min(1, coverArea / (width * height));
+  }
+  const bytesPerPixel = pdfBytesPerPixel[zoom] ?? (zoom < 14 ? pdfBytesPerPixel[14] : pdfBytesPerPixel[18]);
+  return { megabytes: (pixels * bytesPerPixel + vectorBytes + 50 * 1024) / (1024 * 1024), vectorShare };
+};
+
+/** The average page of the pages in a grid around the middle (gridPages), see pageEstimate */
+export const gridEstimate = (
+  layout: IMapLayout,
+  zoom: number,
+  scale: number,
+  lng: number,
+  lat: number,
+  cols: number,
+  rows: number,
+  overlapMm: number,
+  vectors?: IMapVectorTiles
+): IPageEstimate => {
+  const pages = gridPages(layout, scale, lng, lat, cols, rows, overlapMm).map(page =>
+    pageEstimate(layout, zoom, scale, latOf((page.top + page.bottom) / 2), lngOf((page.left + page.right) / 2), vectors)
+  );
+  return {
+    megabytes: pages.reduce((sum, page) => sum + page.megabytes, 0) / pages.length,
+    vectorShare: pages.reduce((sum, page) => sum + page.vectorShare, 0) / pages.length
+  };
+};
+
+/** About how large one page of the PDF is (MB), see pageEstimate */
+export const pageMegabytes = (
+  layout: IMapLayout,
+  zoom: number,
+  scale: number,
+  lat: number,
+  lng?: number,
+  vectors?: IMapVectorTiles
+) => pageEstimate(layout, zoom, scale, lat, lng, vectors).megabytes;
 
 /** "0,4", "3,4", "32": one decimal under 10 MB */
 export const formatMegabytes = (megabytes: number, language: string) =>
@@ -143,6 +235,12 @@ export const gridPages = (
   return pages;
 };
 
+/** Free on every paper in every quality, as mapExportDefaultPrices on the server */
+export const mapExportDefaultPrices = (): IMapPrices => ({
+  BASE: { A4: { available: true, base: 0, copy: 0 }, A3: { available: true, base: 0, copy: 0 } },
+  GOOD: { A4: { available: true, base: 0, copy: 0 }, A3: { available: true, base: 0, copy: 0 } }
+});
+
 /** pages * (base + (copies - 1) * copy), the first copy is in the base price. Undefined when it isn't sold. */
 export const mapPrice = (prices: IMapPrices, quality: MapQuality, paper: MapPaper, pages: number, copies: number) => {
   const price = prices[quality]?.[paper];
@@ -159,7 +257,72 @@ export const lowestPrice = (prices: IMapPrices) => {
   return all.length > 0 ? Math.min(...all) : undefined;
 };
 
+/** The cheapest price of a page with older maps, of the papers and qualities that are sold (the prices of the map) */
+export const lowestOldPrice = (prices: IMapPrices, oldPrices: IMapPrices) => {
+  const all = (Object.keys(prices) as MapQuality[]).flatMap(quality =>
+    (Object.keys(prices[quality]) as MapPaper[])
+      .filter(paper => prices[quality][paper].available && oldPrices[quality]?.[paper])
+      .map(paper => oldPrices[quality][paper].base)
+  );
+  return all.length > 0 ? Math.min(...all) : undefined;
+};
+
 export const formatScale = (scale: number) => `1:${scale.toLocaleString('sv-SE').replace(/\s/g, ' ')}`;
+
+/** "2008–2024", or "2019" when it is one year (as the copyright on the server) */
+export const formatYears = (years: IMapYears | [number, number]) => {
+  const [from, to] = Array.isArray(years) ? years : [years.from, years.to];
+  return from === to ? String(from) : `${from}–${to}`;
+};
+
+/**
+ * The translation key and values of "The maps are drawn between 1990 and 2026" (or in one year), with the name of the
+ * map when the club sells more than one
+ */
+export const drawnYearsText = (
+  years: IMapYears,
+  map?: string
+): [
+  `mapExport.MapDrawn${'Year' | 'Years'}${'' | 'Layer'}`,
+  { from: number; to: number; year: number; map?: string }
+] => [
+  `mapExport.MapDrawn${years.from === years.to ? 'Year' : 'Years'}${map ? 'Layer' : ''}`,
+  { from: years.from, to: years.to, year: years.from, ...(map ? { map } : {}) }
+];
+
+/** A percent of the area: whole percent, but never 0 or 100 when it isn't exactly that ("<1", ">99") */
+export const formatAreaPercent = (percent: number) => {
+  if (percent > 0 && percent < 1) return '<1';
+  if (percent < 100 && percent > 99) return '>99';
+  return String(Math.round(percent));
+};
+
+export interface IPagePriceGroup {
+  old: boolean;
+  /** The pages (1-) */
+  pages: number[];
+  /** The price of each of them */
+  amount: number;
+}
+
+/** The pages of an item grouped by the older maps or not and their price, the older first */
+export const pagePriceGroups = (pageOld: boolean[], pageAmounts: number[]): IPagePriceGroup[] => {
+  const groups: IPagePriceGroup[] = [];
+  pageAmounts.forEach((amount, index) => {
+    const old = !!pageOld[index];
+    const group = groups.find(g => g.old === old && g.amount === amount);
+    if (group) group.pages.push(index + 1);
+    else groups.push({ old, pages: [index + 1], amount });
+  });
+  return groups.sort((a, b) => Number(b.old) - Number(a.old) || a.amount - b.amount);
+};
+
+/** The colour of an area of the year, from blue (the oldest) to red (the newest), with the opacity when it is given */
+export const yearColor = (year: number, from: number, to: number, alpha?: number) => {
+  const t = to > from ? Math.max(0, Math.min(1, (year - from) / (to - from))) : 1;
+  const hue = Math.round(220 - 220 * t);
+  return alpha === undefined ? `hsl(${hue}, 75%, 45%)` : `hsla(${hue}, 75%, 45%, ${alpha})`;
+};
 
 // ##########################################################
 // # IOF XML 3.0 courses (OCAD, Purple Pen, Condes)          #

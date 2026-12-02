@@ -344,7 +344,7 @@ const DrawerRightMenu = observer(() => {
               <ShoppingCartOutlined style={{ verticalAlign: 'middle', fontSize: 18 }} />,
               t('mapExport.BuyMap'),
               () => {
-                globalStateModel.setDashboard(navigate, i18next.language.startsWith('sv') ? '/köpkarta' : '/buymap');
+                globalStateModel.setDashboard(navigate, '/shop');
               }
             )
           : null,

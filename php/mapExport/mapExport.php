@@ -22,6 +22,11 @@
 //#   ORDER           as QUOTE, a new order (an              #
 //#                   administrator doesn't pay: ADMIN)      #
 //#   ORDER_STATUS    orderId, token                         #
+//#   MY_ORDERS       stored (orderId, token of the maps in  #
+//#                   the browser): the paid maps of the     #
+//#                   person who is logged in, with any of   #
+//#                   the logins of the person. The stored   #
+//#                   maps without a person are saved to it. #
 //#   SWISH_START     orderId, token                         #
 //#   SWISH_STATUS    orderId, token, paymentId              #
 //#   SWISH_CANCEL    orderId, token, paymentId              #
@@ -58,12 +63,22 @@
 //#   DELETE_COURSE   courseId                               #
 //#   ORDERS          search (the payment id K123, the Swish #
 //#                   id or reference), the latest orders    #
+//#   SAVE_AREA       areaId (0 = new), layerId, name, year, #
+//#                   polygon ([[lng, lat], ...]): an area   #
+//#                   of the map and the year it is drawn    #
+//#   DELETE_AREA     areaId                                 #
+//#   SAVE_YEAR_SETTINGS clubName (the copyright), breakYear #
+//#                   (null = one price), oldPrices (a page  #
+//#                   with <25% drawn after the break year)  #
+//# The quote, the preview and the order take osm (true =    #
+//# OpenStreetMap where the orienteering map isn't drawn).   #
 //# -------------------------------------------------------- #
 //# Modification History:                                    #
 //# =====================                                    #
 //# Date        By      Description                          #
 //# ----------  ------  ------------------------------------ #
 //# 2026-11-29  PatSjo  Initial version                      #
+//# 2026-12-02  PatSjo  OpenStreetMap, the years of the maps #
 //############################################################
 
 //############################################################
@@ -76,6 +91,15 @@
 $cMAP_EXPORT_LAYERS = array(
   'OrienteeringTileLayer' => '/home/okoriona/public_html/maptiles/orienteering/wgs84/{z}/{x}/{y}.png'
 );
+// The vector maps (made from the OCAD maps with the skill ocad_to_svg, svg_to_tiles.py) per layer: the tiles of the
+// zoom level cMAP_EXPORT_VECTOR_ZOOM next to the PNG tiles, readable only by the server (0600). They are used instead
+// of the PNG tiles from cMAP_EXPORT_VECTOR_MIN_ZOOM (the high quality, 18, and 17 for 1:15 000), the PNG tiles only
+// where there is no vector map. A layer without them uses the PNG tiles.
+$cMAP_EXPORT_VECTORS = array(
+  'OrienteeringTileLayer' => '/home/okoriona/public_html/maptiles/orienteering/wgs84/svg/{z}/{x}/{y}.mxv'
+);
+$cMAP_EXPORT_VECTOR_ZOOM = 15;
+$cMAP_EXPORT_VECTOR_MIN_ZOOM = 17;
 // The zoom level of the normal and the high quality (a lower level is used when it is still more than
 // cMAP_EXPORT_ENOUGH_DPI on the paper, e.g. 17 instead of 18 for 1:15 000)
 $cMAP_EXPORT_ZOOM_BASE = 16;
@@ -114,6 +138,14 @@ $cMAP_EXPORT_LOGO_FILE = $_SERVER["DOCUMENT_ROOT"] . '/images/okorion_logo.png';
 // again from the order when someone downloads after that.
 $cMAP_EXPORT_CACHE_DIR = '/home/okoriona/mapExport';
 $cMAP_EXPORT_CACHE_DAYS = 14;
+// OpenStreetMap where the orienteering map isn't drawn, when the buyer chooses it ('' = the buyer can't). The tiles
+// are saved in the cache directory (osm/) for the days (at least 7, the tile usage policy of tile.openstreetmap.org),
+// the requests tell who they are from (the User-Agent, '' = "sportclub map export (the host)"). The zoom level of
+// OpenStreetMap gives about cMAP_EXPORT_OSM_DPI on the paper (the text about as large as on a screen).
+$cMAP_EXPORT_OSM_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+$cMAP_EXPORT_OSM_USER_AGENT = '';
+$cMAP_EXPORT_OSM_CACHE_DAYS = 30;
+$cMAP_EXPORT_OSM_DPI = 200;
 
 //############################################################
 
@@ -175,7 +207,7 @@ if ($isGet && !in_array($input->iType, array('DOWNLOAD', 'COURSE_OVERVIEW', 'EXA
 OpenDatabase();
 $isAdmin = $user_id > 0 && ValidGroup($cADMIN_GROUP_ID);
 $adminTypes = array('ADMIN', 'SAVE_PRICES', 'SAVE_PACKAGE', 'DELETE_PACKAGE', 'SAVE_XML_COURSES', 'SAVE_PNG_COURSE', 'ADD_COURSE_IMAGE',
-                    'COMPLETE_COURSE', 'UPDATE_COURSE', 'DELETE_COURSE', 'ORDERS');
+                    'COMPLETE_COURSE', 'UPDATE_COURSE', 'DELETE_COURSE', 'ORDERS', 'SAVE_AREA', 'DELETE_AREA', 'SAVE_YEAR_SETTINGS');
 if (in_array($input->iType, $adminTypes, true) && !$isAdmin)
 {
   NotAuthorized(true);
@@ -303,6 +335,16 @@ function mxStreamStart()
   };
 }
 
+// A guest (Google/Facebook, not saved) is saved now, so the map can be the guest's on every device
+function mxSaveGuest()
+{
+  global $user_id, $oauth_id, $oauthGuest;
+  if ($user_id <= 0 && $oauth_id <= 0 && !is_null($oauthGuest))
+  {
+    ensureOAuthAccount();
+  }
+}
+
 function mxDownloadName($iItemOrder)
 {
   $p = $iItemOrder['parameters'];
@@ -333,6 +375,12 @@ function mxQuoteItems($iOrder)
       $x->pages = $item['pages'];
       $x->amount = $item['amount'];
       $x->coverage = $item['coverage'];
+      // Each page: the years its maps are drawn, an older map (the price up to the break year), how much (%) is drawn
+      // after the break year and its price
+      $x->pageYears = $p['pageYears'];
+      $x->pageOld = $p['pageOld'];
+      $x->pageNewer = isset($p['pageNewer']) ? $p['pageNewer'] : null;
+      $x->pageAmounts = $p['pageAmounts'];
     }
     $items[] = $x;
   }
@@ -395,7 +443,27 @@ switch ($input->iType)
       }
     }
     $rows->prices = mapExportMapPrices();
+    // The prices of the older maps (null = one price), and the years the maps of each layer are drawn
+    $rows->oldPrices = mapExportOldPrices();
+    $rows->osm = mapExportOsmEnabled();
+    $rows->mapYears = array();
+    foreach (mapExportLayers() as $layerId => $tiles)
+    {
+      $years = mapExportLayerYears($layerId);
+      if (!is_null($years))
+      {
+        // With a break year: how much of the area (%) is drawn after it
+        $rows->mapYears[] = array('layerId' => $layerId, 'from' => $years[0], 'to' => $years[1],
+                                  'newerPercent' => is_null($rows->oldPrices) ? null
+                                    : mapExportNewerPercent($layerId, $rows->oldPrices['breakYear']));
+      }
+    }
     $rows->packages = mapExportLoadPackages(false);
+    foreach ($rows->packages as $index => $package)
+    {
+      $years = mapExportPackageYears($package);
+      $rows->packages[$index]['years'] = is_null($years) ? null : array('from' => $years[0], 'to' => $years[1]);
+    }
     // The layers with an example of the zoom levels (EXAMPLE), and its size
     $rows->examples = array();
     foreach (mapExportLayers() as $layerId => $tiles)
@@ -405,6 +473,17 @@ switch ($input->iType)
       {
         $rows->examples[] = array('layerId' => $layerId, 'meters' => $example['meters'], 'minZoom' => $example['minZoom'],
                                   'maxZoom' => $example['maxZoom']);
+      }
+    }
+    // Where the vector maps are and how large their tiles are, the web estimates the size of a page from it
+    $rows->vectors = array();
+    foreach (mapExportLayers() as $layerId => $tiles)
+    {
+      $files = mapExportVectorIndex($layerId);
+      if (!is_null($files))
+      {
+        $rows->vectors[] = array('layerId' => $layerId, 'zoom' => mapExportVectorZoom(),
+                                 'minZoom' => intval(mapExportSetting('cMAP_EXPORT_VECTOR_MIN_ZOOM', 17)), 'tiles' => $files);
       }
     }
     // In the address of the examples, a new one when they are changed (the browser keeps them for a day)
@@ -462,7 +541,9 @@ switch ($input->iType)
     // Making the preview can take some seconds with many pages
     @set_time_limit(180);
     $rows->amount = $valid['amount'];
-    $rows->items = mapExportPreview($valid);
+    $preview = mapExportPreview($valid);
+    $rows->items = $preview['items'];
+    $rows->warnings = $preview['warnings'];
     $rows->title = mapExportOrderTitle($valid);
     break;
 
@@ -474,8 +555,13 @@ switch ($input->iType)
     $token = bin2hex(random_bytes(16));
     // An administrator doesn't pay, the price is saved but nothing is paid
     $status = $valid['amount'] <= 0 ? 'FREE' : ($isAdmin ? 'ADMIN' : 'UNPAID');
+    // The map is the person's who is logged in (the user, and the Google/Facebook account), on every device
+    mxSaveGuest();
+    $withOAuth = mapExportHasOAuthColumn();
     sqlQueryOrError(sprintf("INSERT INTO MAP_ORDERS (ORDER_TOKEN, PACKAGE_ID, COURSE_ID, TITLE, PARAMETERS, PAGES, COPIES, AMOUNT, STATUS, " .
-                            "PAID_AMOUNT, PAID_DATE, USER_ID, DOWNLOADS, CRE_DATE) VALUES ('%s', %s, %s, %s, %s, %d, %d, %s, '%s', 0, %s, %s, 0, NOW())",
+                            "PAID_AMOUNT, PAID_DATE, USER_ID, " . ($withOAuth ? "OAUTH_ID, " : "") . "DOWNLOADS, CRE_DATE) " .
+                            "VALUES ('%s', %s, %s, %s, %s, %d, %d, %s, '%s', 0, %s, %s, " . ($withOAuth ? ($oauth_id > 0 ? intval($oauth_id) : 'NULL') . ", " : "") .
+                            "0, NOW())",
                             $token,
                             is_null($valid['items'][0]['parameters']['packageId']) ? 'NULL' : $valid['items'][0]['parameters']['packageId'],
                             count($valid['items']) == 1 && !is_null($valid['items'][0]['parameters']['courseId'])
@@ -489,6 +575,45 @@ switch ($input->iType)
                             $status == 'UNPAID' ? 'NULL' : 'NOW()',
                             $user_id > 0 ? intval($user_id) : 'NULL'));
     $rows = mapExportOrderStatus(mapExportLoadOrder(\db\mysql_insert_id(), $token));
+    break;
+
+  case 'MY_ORDERS':
+    $rows->orders = array();
+    if ($user_id <= 0 && $oauth_id <= 0 && is_null($oauthGuest))
+    {
+      break;
+    }
+    // The paid maps of this browser that nobody has yet are the person's (the token shows they were bought here)
+    $stored = isset($input->stored) && is_array($input->stored) ? array_slice($input->stored, 0, 200) : array();
+    if (count($stored) > 0)
+    {
+      mxSaveGuest();
+      $withOAuth = mapExportHasOAuthColumn();
+      foreach ($stored as $item)
+      {
+        $orderId = is_object($item) && isset($item->orderId) && is_numeric($item->orderId) ? intval($item->orderId) : 0;
+        $orderToken = is_object($item) && isset($item->token) && is_string($item->token) ? $item->token : '';
+        if ($orderId <= 0 || preg_match('/^[0-9a-f]{32}$/', $orderToken) !== 1 || ($user_id <= 0 && (!$withOAuth || $oauth_id <= 0)))
+        {
+          continue;
+        }
+        sqlQueryOrError(sprintf("UPDATE MAP_ORDERS SET USER_ID = %s%s WHERE ORDER_ID = %d AND ORDER_TOKEN = '%s' AND USER_ID IS NULL%s " .
+                                "AND STATUS IN ('PAID', 'FREE', 'ADMIN')",
+                                $user_id > 0 ? intval($user_id) : 'NULL',
+                                $withOAuth ? ', OAUTH_ID = ' . ($oauth_id > 0 ? intval($oauth_id) : 'NULL') : '',
+                                $orderId, $orderToken, $withOAuth ? ' AND OAUTH_ID IS NULL' : ''));
+      }
+      CommitDatabase();
+    }
+    $result = sqlQueryOrError("SELECT o.ORDER_ID, o.ORDER_TOKEN, o.TITLE, o.PAGES, o.STATUS, o.CRE_DATE FROM MAP_ORDERS o " .
+                              "WHERE o.STATUS IN ('PAID', 'FREE', 'ADMIN') AND " . mapExportMyOrdersWhere($user_id, $oauth_id) .
+                              " ORDER BY o.CRE_DATE DESC, o.ORDER_ID DESC LIMIT 500");
+    while ($row = \db\mysql_fetch_assoc($result))
+    {
+      $rows->orders[] = array('orderId' => intval($row['ORDER_ID']), 'orderCode' => mapExportOrderCode($row['ORDER_ID']),
+                              'token' => $row['ORDER_TOKEN'], 'title' => $row['TITLE'], 'pages' => intval($row['PAGES']),
+                              'status' => $row['STATUS'], 'creDate' => $row['CRE_DATE']);
+    }
     break;
 
   case 'ORDER_STATUS':
@@ -657,12 +782,74 @@ switch ($input->iType)
     $rows->packages = mapExportLoadPackages(true);
     $rows->scales = $cMAP_EXPORT_SCALES;
     $rows->difficulties = $cMAP_EXPORT_DIFFICULTIES;
+    // The areas of the maps with the year they are drawn, the club in the copyright, the break year
+    $rows->areasTable = mapExportHasAreasTable();
+    $rows->areas = mapExportLoadAreas(null);
+    $rows->yearSettings = mapExportYearSettings();
+    $rows->defaultClubName = mapExportSetting('cMAP_EXPORT_TITLE', '');
     break;
 
   case 'SAVE_PRICES':
     // The prices of the map without a course
     $rows->prices = mapExportValidPrices(isset($input->prices) ? $input->prices : null);
     saveSetting($cMAP_EXPORT_PRICES_SETTING, $rows->prices, $user_id);
+    break;
+
+  case 'SAVE_YEAR_SETTINGS':
+    $rows->yearSettings = mapExportValidYearSettings($input);
+    saveSetting($cMAP_EXPORT_YEARS_SETTING, $rows->yearSettings, $user_id);
+    break;
+
+  case 'SAVE_AREA':
+  case 'DELETE_AREA':
+    if (!mapExportHasAreasTable())
+    {
+      trigger_error('Tabellen MAP_AREAS saknas, kör den sista delen av mysql/patches/sportclub_patch_2.8.sql.', E_USER_ERROR);
+    }
+    $areaId = mxInt($input, 'areaId');
+    if ($input->iType == 'DELETE_AREA')
+    {
+      // The orders keep the years of their pages, the area isn't needed to make their PDF again
+      sqlQueryOrError(sprintf("DELETE FROM MAP_AREAS WHERE AREA_ID = %d", $areaId));
+    }
+    else
+    {
+      $year = mxInt($input, 'year');
+      if ($year < 1900 || $year > 2100)
+      {
+        trigger_error('Året måste vara 1900-2100.', E_USER_ERROR);
+      }
+      $polygon = mapExportValidPolygon(isset($input->polygon) ? json_decode(json_encode($input->polygon), true) : null);
+      if (is_null($polygon))
+      {
+        trigger_error('Området måste ha 3-2000 punkter (lng, lat).', E_USER_ERROR);
+      }
+      $layerId = mapExportLayerId(isset($input->layerId) ? $input->layerId : null);
+      if ($layerId == '')
+      {
+        trigger_error('Kartan finns inte (cMAP_EXPORT_LAYERS).', E_USER_ERROR);
+      }
+      $lngs = array_column($polygon, 0);
+      $lats = array_column($polygon, 1);
+      $values = sprintf("LAYER_ID = %s, NAME = %s, MAP_YEAR = %d, POLYGON = %s, XMIN = %F, YMIN = %F, XMAX = %F, YMAX = %F, MOD_DATE = NOW()",
+                        mxSql($layerId), invoiceSqlString(mxString($input, 'name', 128)), $year, mxSql(json_encode($polygon)), min($lngs),
+                        min($lats), max($lngs), max($lats));
+      if ($areaId > 0)
+      {
+        if (is_null(sqlFirstRow(sprintf("SELECT AREA_ID FROM MAP_AREAS WHERE AREA_ID = %d", $areaId))))
+        {
+          trigger_error('Området finns inte.', E_USER_ERROR);
+        }
+        sqlQueryOrError("UPDATE MAP_AREAS SET " . $values . sprintf(" WHERE AREA_ID = %d", $areaId));
+      }
+      else
+      {
+        sqlQueryOrError("INSERT INTO MAP_AREAS SET " . $values . ", CRE_DATE = NOW()");
+        $areaId = \db\mysql_insert_id();
+      }
+    }
+    $rows->areaId = $areaId;
+    $rows->areas = mapExportLoadAreas(null);
     break;
 
   case 'SAVE_PACKAGE':

@@ -23,6 +23,16 @@
 -- #                   administrator without paying).       #
 -- #                   ORDER_TOKEN is the                   #
 -- #                   secret of the buyer to download.     #
+-- #                   USER_ID / OAUTH_ID the login of the  #
+-- #                   buyer (Eventor / Google, Facebook),  #
+-- #                   the maps are on every device.        #
+-- # MAP_AREAS         the areas of a map (LAYER_ID) with   #
+-- #                   the year they are drawn (POLYGON as  #
+-- #                   JSON [[lng, lat], ...]), they may    #
+-- #                   overlap (the newest year counts):    #
+-- #                   the copyright of each page and the   #
+-- #                   price of the older maps (setting     #
+-- #                   MAP_EXPORT_YEARS).                   #
 -- ##########################################################
 
 CREATE TABLE IF NOT EXISTS MAP_PACKAGES
@@ -100,6 +110,7 @@ CREATE TABLE IF NOT EXISTS MAP_ORDERS
     PAID_DATE DATETIME DEFAULT NULL,
     SWISH_PAYMENT_ID CHAR(32) DEFAULT NULL,
     USER_ID INT UNSIGNED DEFAULT NULL,
+    OAUTH_ID INT UNSIGNED DEFAULT NULL,
     DOWNLOADS INT UNSIGNED NOT NULL DEFAULT 0,
     LAST_DOWNLOAD_DATE DATETIME DEFAULT NULL,
     CRE_DATE DATETIME NOT NULL,
@@ -107,5 +118,24 @@ CREATE TABLE IF NOT EXISTS MAP_ORDERS
     INDEX IDX_MAP_ORDERS_STATUS (STATUS, CRE_DATE),
     INDEX IDX_MAP_ORDERS_PACKAGE (PACKAGE_ID),
     INDEX IDX_MAP_ORDERS_COURSE (COURSE_ID),
-    INDEX IDX_MAP_ORDERS_SWISH (SWISH_PAYMENT_ID)
+    INDEX IDX_MAP_ORDERS_SWISH (SWISH_PAYMENT_ID),
+    INDEX IDX_MAP_ORDERS_USER (USER_ID),
+    INDEX IDX_MAP_ORDERS_OAUTH (OAUTH_ID)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS MAP_AREAS
+(
+    AREA_ID INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    LAYER_ID VARCHAR(64) NOT NULL,
+    NAME VARCHAR(128) DEFAULT NULL,
+    MAP_YEAR SMALLINT UNSIGNED NOT NULL,
+    POLYGON MEDIUMTEXT NOT NULL,
+    XMIN DOUBLE NOT NULL,
+    YMIN DOUBLE NOT NULL,
+    XMAX DOUBLE NOT NULL,
+    YMAX DOUBLE NOT NULL,
+    CRE_DATE DATETIME NOT NULL,
+    MOD_DATE DATETIME NOT NULL,
+    PRIMARY KEY (AREA_ID),
+    INDEX IDX_MAP_AREAS_LAYER (LAYER_ID, MAP_YEAR)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

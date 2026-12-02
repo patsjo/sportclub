@@ -12,15 +12,26 @@
 //#  - The pages: up to 8 pages in a grid that overlap 10 mm #
 //#  - The price: pages * (base + (copies - 1) * copy), per  #
 //#    quality (zoom) and paper (A4/A3), 0 = free            #
+//#  - The high quality from the vector maps (made from the  #
+//#    OCAD maps, see mapExportDrawVectors) where they are   #
 //#  - Training packages with courses: IOF XML 3.0 (drawn    #
 //#    in purple) or a georeferenced PNG (pieces of it in    #
 //#    the database, laid on the map)                        #
+//#  - OpenStreetMap where the orienteering map isn't drawn  #
+//#    (the buyer chooses it), "© OpenStreetMap              #
+//#    contributors" on the pages that need it               #
+//#  - The areas of the maps with the year they are drawn    #
+//#    (MAP_AREAS): "© club 2008–2024" on each page, and a   #
+//#    page with < 25 % drawn after the break year has the   #
+//#    price of the older maps                               #
 //# -------------------------------------------------------- #
 //# Modification History:                                    #
 //# =====================                                    #
 //# Date        By      Description                          #
 //# ----------  ------  ------------------------------------ #
 //# 2026-11-29  PatSjo  Initial version                      #
+//# 2026-11-30  PatSjo  Vector maps in the high quality      #
+//# 2026-12-02  PatSjo  OpenStreetMap, the years of the maps #
 //############################################################
 
 include_once($_SERVER["DOCUMENT_ROOT"] . "/include/mapExportPdf.php");
@@ -30,6 +41,14 @@ define('MAP_EXPORT_EARTH_RADIUS', 6378137);
 define('MAP_EXPORT_HALF_WORLD', M_PI * MAP_EXPORT_EARTH_RADIUS);
 // The colour of the courses (purple)
 define('MAP_EXPORT_COURSE_COLOR', '#A626FF');
+// The colour of the map where it isn't drawn when OpenStreetMap fills it: it is transparent in the PDF (a colour key
+// mask) and OpenStreetMap is under it. Almost white, so a half transparent edge pixel of a tile is almost white as
+// before, and no orienteering map has exactly this colour.
+define('MAP_EXPORT_OSM_KEY', 0xFFFEFF);
+define('MAP_EXPORT_OSM_ATTRIBUTION', '© OpenStreetMap contributors');
+// A page has the price of the newer maps when at least this much (%) of the whole page is drawn after the break
+// year, else the price of the older maps
+define('MAP_EXPORT_NEW_MIN_PERCENT', 25);
 
 $cMAP_EXPORT_PAPERS = array('A4', 'A3');
 $cMAP_EXPORT_ORIENTATIONS = array('PORTRAIT', 'LANDSCAPE');
@@ -37,6 +56,8 @@ $cMAP_EXPORT_QUALITIES = array('BASE', 'GOOD');
 // The difficulties (colours) of the courses, the same as in the results
 $cMAP_EXPORT_DIFFICULTIES = array('Grön', 'Vit', 'Gul', 'Orange', 'Röd', 'Violett', 'Blå', 'Svart');
 $cMAP_EXPORT_PRICES_SETTING = 'MAP_EXPORT_PRICES';
+// The club in the copyright, the break year and the prices of the older maps (JSON)
+$cMAP_EXPORT_YEARS_SETTING = 'MAP_EXPORT_YEARS';
 $cMAP_EXPORT_MAX_COPIES = 100;
 // The size of a piece of a course PNG in the database
 $cMAP_EXPORT_CHUNK_SIZE = 1024;
@@ -219,6 +240,58 @@ function mapExportPrice($iPrices, $iQuality, $iPaper, $iPages, $iCopies)
   return round($iPages * ($price['base'] + max(0, $iCopies - 1) * $price['copy']), 2);
 }
 
+// The club in the copyright ('' = cMAP_EXPORT_TITLE), the break year (null = one price for all maps) and the prices of
+// a page with less than MAP_EXPORT_NEW_MIN_PERCENT drawn after the break year (what is sold is decided by the prices
+// of the map)
+function mapExportValidYearSettings($iInput)
+{
+  $input = json_decode(json_encode($iInput), true);
+  $breakYear = isset($input['breakYear']) && is_numeric($input['breakYear']) ? intval($input['breakYear']) : null;
+  if (!is_null($breakYear) && ($breakYear < 1900 || $breakYear > 2100))
+  {
+    $breakYear = null;
+  }
+  return array(
+    'clubName' => isset($input['clubName']) ? mapExportText($input['clubName'], 64) : '',
+    'breakYear' => $breakYear,
+    'oldPrices' => mapExportValidPrices(isset($input['oldPrices']) ? $input['oldPrices'] : null)
+  );
+}
+
+// Read once per request (every page needs the club)
+function mapExportYearSettings()
+{
+  global $cMAP_EXPORT_YEARS_SETTING;
+  static $settings = null;
+  if (is_null($settings))
+  {
+    $settings = mapExportValidYearSettings(getSetting($cMAP_EXPORT_YEARS_SETTING));
+  }
+  return $settings;
+}
+
+// The prices of the older maps (only the map without a course): array('breakYear', 'prices', 'newMinPercent'), null
+// when there is no break year
+function mapExportOldPrices()
+{
+  $settings = mapExportYearSettings();
+  return is_null($settings['breakYear']) ? null : array('breakYear' => $settings['breakYear'], 'prices' => $settings['oldPrices'],
+                                                        'newMinPercent' => MAP_EXPORT_NEW_MIN_PERCENT);
+}
+
+// The club in "© OK Orion 2008–2024"
+function mapExportClubName()
+{
+  $settings = mapExportYearSettings();
+  return $settings['clubName'] != '' ? $settings['clubName'] : mapExportSetting('cMAP_EXPORT_TITLE', '');
+}
+
+// "2008–2024", or "2019" when it is one year
+function mapExportYearsText($iYears)
+{
+  return $iYears[0] == $iYears[1] ? strval($iYears[0]) : $iYears[0] . '–' . $iYears[1];
+}
+
 // ##########################################################
 // # The map from the tiles                                   #
 // ##########################################################
@@ -249,22 +322,26 @@ function mapExportTileFile($iLayerId, $iZoom, $iX, $iY)
   return $template == '' ? '' : str_replace(array('{z}', '{x}', '{y}'), array($iZoom, $iX, $iY), $template);
 }
 
-// The map in the pixel window [$iPx0, $iPx1) x [$iPy0, $iPy1) of the zoom level, as a true colour GD image on white.
-// $iCourseImages are laid on the map (multiplied, as purple print over the map). $iTileCache keeps the tiles that
-// the next window also needs ("x,y" => GD image), the caller removes them.
-function mapExportRasterWindow($iLayerId, $iZoom, $iPx0, $iPy0, $iPx1, $iPy1, $iCourseImages, &$iTileCache = null)
+// The map in the pixel window [$iPx0, $iPx1) x [$iPy0, $iPy1) of the zoom level, as a true colour GD image on white
+// (or on $iBackground, e.g. MAP_EXPORT_OSM_KEY). $iCourseImages are laid on the map (multiplied, as purple print over
+// the map). $iTileCache keeps the tiles that the next window also needs ("x,y" => GD image), the caller removes them.
+// $iSkipTile (a function: x, y) tells the tiles that aren't needed (under a vector map), they are not read. $iHoles
+// (an object with the arrays cells and checked) gets the tiles ("x,y" => true) where the map isn't drawn: missing or
+// with transparent pixels, OpenStreetMap fills them.
+function mapExportRasterWindow($iLayerId, $iZoom, $iPx0, $iPy0, $iPx1, $iPy1, $iCourseImages, &$iTileCache = null, $iSkipTile = null,
+                               $iBackground = 0xFFFFFF, $iHoles = null)
 {
   $width = $iPx1 - $iPx0;
   $height = $iPy1 - $iPy0;
   $image = imagecreatetruecolor($width, $height);
-  imagefill($image, 0, 0, imagecolorallocate($image, 255, 255, 255));
+  imagefill($image, 0, 0, imagecolorallocate($image, ($iBackground >> 16) & 0xFF, ($iBackground >> 8) & 0xFF, $iBackground & 0xFF));
   imagealphablending($image, true);
   $tiles = intval(pow(2, $iZoom));
   for ($ty = intval(floor($iPy0 / 256)); $ty * 256 < $iPy1; $ty++)
   {
     for ($tx = intval(floor($iPx0 / 256)); $tx * 256 < $iPx1; $tx++)
     {
-      if ($tx < 0 || $ty < 0 || $tx >= $tiles || $ty >= $tiles)
+      if ($tx < 0 || $ty < 0 || $tx >= $tiles || $ty >= $tiles || (!is_null($iSkipTile) && call_user_func($iSkipTile, $tx, $ty)))
       {
         continue;
       }
@@ -280,6 +357,14 @@ function mapExportRasterWindow($iLayerId, $iZoom, $iPx0, $iPy0, $iPx1, $iPy1, $i
         if (is_array($iTileCache))
         {
           $iTileCache[$key] = $tile;
+        }
+      }
+      if (!is_null($iHoles) && !isset($iHoles->checked[$key]))
+      {
+        $iHoles->checked[$key] = true;
+        if ($tile === false || mapExportTileHasHoles($tile))
+        {
+          $iHoles->cells[$key] = true;
         }
       }
       if ($tile === false)
@@ -308,6 +393,25 @@ function mapExportRasterWindow($iLayerId, $iZoom, $iPx0, $iPy0, $iPx1, $iPy1, $i
     mapExportCompositeCourse($image, $iZoom, $iPx0, $iPy0, $iCourseImages);
   }
   return $image;
+}
+
+// Has the tile pixels where the map isn't drawn (transparent), seen in a small copy of it: 16 x 16 pixels, each the
+// average of 16 x 16 pixels of the tile (a single transparent pixel isn't seen, it is white in the PDF)
+function mapExportTileHasHoles($iTile)
+{
+  $small = imagecreatetruecolor(16, 16);
+  imagealphablending($small, false);
+  imagecopyresampled($small, $iTile, 0, 0, 0, 0, 16, 16, imagesx($iTile), imagesy($iTile));
+  $holes = false;
+  for ($y = 0; $y < 16 && !$holes; $y++)
+  {
+    for ($x = 0; $x < 16 && !$holes; $x++)
+    {
+      $holes = ((imagecolorat($small, $x, $y) >> 24) & 0x7F) > 0;
+    }
+  }
+  mapExportImageDestroy($small);
+  return $holes;
 }
 
 // A piece of a course image resampled to the pixels of the zoom level. Where the piece is (x, y in pixels of the zoom
@@ -399,11 +503,543 @@ function mapExportPixelWindow($iPage, $iZoom)
   );
 }
 
-// Draws the map of the page on the PDF page, clipped to the map. It is made in strips of whole tile rows (a large map
+// ##########################################################
+// # OpenStreetMap where the orienteering map isn't drawn     #
+// ##########################################################
+
+// The tiles of OpenStreetMap (cMAP_EXPORT_OSM_URL, '' = the buyer can't choose it). The tile usage policy of
+// tile.openstreetmap.org: a User-Agent that tells who uses the tiles (cMAP_EXPORT_OSM_USER_AGENT), the tiles saved
+// (cMAP_EXPORT_OSM_CACHE_DAYS, at least 7) and "© OpenStreetMap contributors" on the map.
+function mapExportOsmUrl()
+{
+  $url = mapExportSetting('cMAP_EXPORT_OSM_URL', 'https://tile.openstreetmap.org/{z}/{x}/{y}.png');
+  return is_string($url) ? $url : '';
+}
+
+function mapExportOsmEnabled()
+{
+  return mapExportOsmUrl() != '' && (function_exists('curl_init') || ini_get('allow_url_fopen'));
+}
+
+// The zoom level of OpenStreetMap: about cMAP_EXPORT_OSM_DPI (200) on the paper, the text of OpenStreetMap is then
+// about as large as on a screen. At most cMAP_EXPORT_OSM_MAX_ZOOM (19) and the zoom level of the orienteering map.
+function mapExportOsmZoom($iScale, $iLat, $iMaxZoom)
+{
+  $target = max(50, floatval(mapExportSetting('cMAP_EXPORT_OSM_DPI', 200)));
+  $best = max(0, intval($iMaxZoom));
+  $bestDifference = null;
+  for ($zoom = min(intval(mapExportSetting('cMAP_EXPORT_OSM_MAX_ZOOM', 19)), intval($iMaxZoom)); $zoom >= 0; $zoom--)
+  {
+    $difference = abs(log(mapExportDpi($zoom, $iScale, $iLat) / $target));
+    if (is_null($bestDifference) || $difference < $bestDifference)
+    {
+      $best = $zoom;
+      $bestDifference = $difference;
+    }
+  }
+  return $best;
+}
+
+// What is drawn of OpenStreetMap on a page: the zoom level, if anything of it is drawn (then the page gets
+// "© OpenStreetMap contributors"), and the tiles that couldn't be had with the reason of the last one
+function mapExportOsmState($iScale, $iLat, $iMaxZoom)
+{
+  return (object) array('zoom' => mapExportOsmZoom($iScale, $iLat, $iMaxZoom), 'used' => false, 'failed' => 0, 'error' => '');
+}
+
+// The file at the address, false when it can't be had ($oError tells why)
+function mapExportDownload($iUrl, &$oError)
+{
+  $agent = mapExportSetting('cMAP_EXPORT_OSM_USER_AGENT', '');
+  if (!is_string($agent) || $agent == '')
+  {
+    $agent = 'sportclub map export (' . (isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'unknown') . ')';
+  }
+  $oError = '';
+  if (function_exists('curl_init'))
+  {
+    $curl = curl_init($iUrl);
+    curl_setopt_array($curl, array(CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => true, CURLOPT_CONNECTTIMEOUT => 5,
+                                   CURLOPT_TIMEOUT => 15, CURLOPT_USERAGENT => $agent));
+    $data = curl_exec($curl);
+    $status = intval(curl_getinfo($curl, CURLINFO_HTTP_CODE));
+    if ($data === false)
+    {
+      $oError = curl_error($curl);
+    }
+    elseif ($status != 200)
+    {
+      $oError = 'HTTP ' . $status;
+      $data = false;
+    }
+    // curl_close does nothing since PHP 8 and is deprecated in PHP 8.5
+    if (PHP_VERSION_ID < 80000)
+    {
+      curl_close($curl);
+    }
+    return $data;
+  }
+  $context = stream_context_create(array('http' => array('timeout' => 15, 'user_agent' => $agent)));
+  $data = @file_get_contents($iUrl, false, $context);
+  if ($data === false)
+  {
+    $last = error_get_last();
+    $oError = is_array($last) && isset($last['message']) ? $last['message'] : 'unknown error';
+  }
+  return $data;
+}
+
+// An OpenStreetMap tile as a GD image, from the cache (made again after cMAP_EXPORT_OSM_CACHE_DAYS) or downloaded and
+// saved. False when it can't be had, then $iState tells it (an older saved tile is used when the download fails).
+function mapExportOsmTile($iZoom, $iX, $iY, $iState)
+{
+  $count = 1 << $iZoom;
+  if ($iX < 0 || $iY < 0 || $iX >= $count || $iY >= $count)
+  {
+    return false;
+  }
+  $dir = mapExportCacheDir() . '/osm/' . intval($iZoom) . '/' . intval($iX);
+  $file = $dir . '/' . intval($iY) . '.png';
+  $maxAge = 86400 * max(7, intval(mapExportSetting('cMAP_EXPORT_OSM_CACHE_DAYS', 30)));
+  if (!is_file($file) || filemtime($file) < time() - $maxAge)
+  {
+    $url = str_replace(array('{z}', '{x}', '{y}'), array($iZoom, $iX, $iY), mapExportOsmUrl());
+    $data = mapExportDownload($url, $error);
+    // An empty string is an error (ValueError) in PHP 8
+    $image = $data === false || $data === '' ? false : @imagecreatefromstring($data);
+    if ($image !== false)
+    {
+      if (is_dir($dir) || @mkdir($dir, 0700, true))
+      {
+        $temp = $file . '.' . getmypid() . '.tmp';
+        if (@file_put_contents($temp, $data) !== false)
+        {
+          @rename($temp, $file);
+        }
+      }
+      return $image;
+    }
+    if (!is_file($file))
+    {
+      $iState->failed++;
+      $iState->error = parse_url($url, PHP_URL_HOST) . ': ' . ($data === false ? $error : 'not an image');
+      return false;
+    }
+  }
+  $saved = @file_get_contents($file);
+  $image = $saved === false || $saved === '' ? false : @imagecreatefromstring($saved);
+  if ($image === false)
+  {
+    $iState->failed++;
+    $iState->error = 'the saved tile ' . $file . ' is not an image';
+  }
+  return $image;
+}
+
+// The OpenStreetMap tiles over the holes ("x,y" of the tiles of the zoom level, see mapExportRasterWindow) as one image
+// at the zoom level of OpenStreetMap, inside the pixel window of the zoom level: array('image', 'left', 'top',
+// 'resolution') in mercator, null when nothing could be had. Where no tile is needed it is white (the map is there).
+function mapExportOsmMosaic($iZoom, $iHoles, $iPx0, $iPy0, $iPx1, $iPy1, $iState)
+{
+  $osmZoom = min($iState->zoom, $iZoom);
+  $shift = $iZoom - $osmZoom;
+  $x0 = $iPx0 >> ($shift + 8);
+  $y0 = $iPy0 >> ($shift + 8);
+  $x1 = ($iPx1 - 1) >> ($shift + 8);
+  $y1 = ($iPy1 - 1) >> ($shift + 8);
+  $needed = array();
+  foreach (array_keys($iHoles) as $key)
+  {
+    list($x, $y) = array_map('intval', explode(',', $key));
+    $x >>= $shift;
+    $y >>= $shift;
+    if ($x >= $x0 && $x <= $x1 && $y >= $y0 && $y <= $y1)
+    {
+      $needed[$x . ',' . $y] = array($x, $y);
+    }
+  }
+  if (count($needed) == 0)
+  {
+    return null;
+  }
+  $minX = min(array_column($needed, 0));
+  $minY = min(array_column($needed, 1));
+  $maxX = max(array_column($needed, 0));
+  $maxY = max(array_column($needed, 1));
+  $image = imagecreatetruecolor(($maxX - $minX + 1) * 256, ($maxY - $minY + 1) * 256);
+  imagefill($image, 0, 0, imagecolorallocate($image, 255, 255, 255));
+  imagealphablending($image, true);
+  $drawn = 0;
+  foreach ($needed as $tile)
+  {
+    $osm = mapExportOsmTile($osmZoom, $tile[0], $tile[1], $iState);
+    if ($osm === false)
+    {
+      continue;
+    }
+    imagecopy($image, $osm, ($tile[0] - $minX) * 256, ($tile[1] - $minY) * 256, 0, 0, min(256, imagesx($osm)), min(256, imagesy($osm)));
+    mapExportImageDestroy($osm);
+    $drawn++;
+  }
+  if ($drawn == 0)
+  {
+    mapExportImageDestroy($image);
+    return null;
+  }
+  $iState->used = true;
+  $resolution = mapExportResolution($osmZoom);
+  return array('image' => $image, 'left' => $minX * 256 * $resolution - MAP_EXPORT_HALF_WORLD,
+               'top' => MAP_EXPORT_HALF_WORLD - $minY * 256 * $resolution, 'resolution' => $resolution);
+}
+
+// Copies the image to (x, y) of the destination, the part outside it is left out
+function mapExportCopyClipped($iDestination, $iSource, $iX, $iY)
+{
+  $srcX = max(0, -$iX);
+  $srcY = max(0, -$iY);
+  $width = min(imagesx($iSource) - $srcX, imagesx($iDestination) - max(0, $iX));
+  $height = min(imagesy($iSource) - $srcY, imagesy($iDestination) - max(0, $iY));
+  if ($width > 0 && $height > 0)
+  {
+    imagecopy($iDestination, $iSource, max(0, $iX), max(0, $iY), $srcX, $srcY, $width, $height);
+  }
+}
+
+// The text for the buyer when some of OpenStreetMap couldn't be had, null when all could
+function mapExportOsmWarning($iState)
+{
+  if (is_null($iState) || $iState->failed == 0)
+  {
+    return null;
+  }
+  return 'Kunde inte hämta ' . $iState->failed . ($iState->failed == 1 ? ' ruta' : ' rutor') . ' av OpenStreetMap (' . $iState->error .
+         '). De delarna av sidan blir vita i stället, försök igen om en stund.';
+}
+
+// ##########################################################
+// # The vector maps                                          #
+// ##########################################################
+
+// The vector maps (cMAP_EXPORT_VECTORS, made from the OCAD maps by the skill ocad_to_svg, svg_to_tiles.py): the tiles
+// of one zoom level (cMAP_EXPORT_VECTOR_ZOOM, 15: about 1 x 1 km) next to the PNG tiles, {z}/{x}/{y}.mxv, readable
+// only by the server (0600). A tile is zlib compressed: a line of JSON (full, cover, patterns) and the PDF operators
+// of the map in the tile in metres from its upper left corner (y down). They are used instead of the PNG tiles from
+// the zoom level cMAP_EXPORT_VECTOR_MIN_ZOOM (the high quality: 18, or 17 for 1:15 000), sharp at any size and smaller.
+// The PNG tiles are still drawn where there is no vector map (other maps), clipped away under the vector maps.
+function mapExportVectorTemplate($iLayerId)
+{
+  $vectors = mapExportSetting('cMAP_EXPORT_VECTORS', array());
+  return is_array($vectors) && isset($vectors[$iLayerId]) ? $vectors[$iLayerId] : '';
+}
+
+function mapExportUseVectors($iLayerId, $iZoom)
+{
+  return mapExportVectorTemplate($iLayerId) != '' && $iZoom >= intval(mapExportSetting('cMAP_EXPORT_VECTOR_MIN_ZOOM', 17));
+}
+
+function mapExportVectorZoom()
+{
+  return intval(mapExportSetting('cMAP_EXPORT_VECTOR_ZOOM', 15));
+}
+
+function mapExportVectorFile($iLayerId, $iX, $iY)
+{
+  return str_replace(array('{z}', '{x}', '{y}'), array(mapExportVectorZoom(), $iX, $iY), mapExportVectorTemplate($iLayerId));
+}
+
+// The tiles of the vector maps for the web, which estimates the size of a PDF page and how much of it is vector
+// graphics from them: array of array(x, y, kB, the covered cells 0-64, the covered percent 0-100), from index.json next to the zoom level (svg_to_tiles.py writes it).
+// Null when there is no index (the web then estimates the PNG tiles everywhere).
+function mapExportVectorIndex($iLayerId)
+{
+  $template = mapExportVectorTemplate($iLayerId);
+  $at = strpos($template, '{z}');
+  if ($at === false)
+  {
+    return null;
+  }
+  $file = substr($template, 0, $at) . 'index.json';
+  $text = is_file($file) ? @file_get_contents($file) : false;
+  $index = $text === false ? null : json_decode($text, true);
+  if (!is_array($index) || !isset($index['zoom']) || intval($index['zoom']) != mapExportVectorZoom() ||
+      !isset($index['files']) || !is_array($index['files']))
+  {
+    return null;
+  }
+  $files = array();
+  foreach ($index['files'] as $tile)
+  {
+    if (is_array($tile) && count($tile) >= 4)
+    {
+      // An older index has no percent, then the covered cells
+      $percent = count($tile) >= 5 ? intval($tile[4]) : intval(round(100 * intval($tile[3]) / 64));
+      $files[] = array(intval($tile[0]), intval($tile[1]), intval($tile[2]), intval($tile[3]), $percent);
+    }
+  }
+  return $files;
+}
+
+// The vector tiles (x, y) over the rectangle in mercator
+function mapExportVectorTileRange($iLeft, $iTop, $iRight, $iBottom)
+{
+  $size = 2 * MAP_EXPORT_HALF_WORLD / pow(2, mapExportVectorZoom());
+  return array(intval(floor(($iLeft + MAP_EXPORT_HALF_WORLD) / $size)), intval(floor((MAP_EXPORT_HALF_WORLD - $iTop) / $size)),
+               intval(floor(($iRight + MAP_EXPORT_HALF_WORLD) / $size)), intval(floor((MAP_EXPORT_HALF_WORLD - $iBottom) / $size)), $size);
+}
+
+// Is there a vector tile over the PNG tile (x, y) of the zoom level (for the coverage of a page)
+function mapExportHasVectorTile($iLayerId, $iZoom, $iX, $iY)
+{
+  static $found = array();
+  $shift = $iZoom - mapExportVectorZoom();
+  $x = $shift >= 0 ? $iX >> $shift : $iX << -$shift;
+  $y = $shift >= 0 ? $iY >> $shift : $iY << -$shift;
+  $key = $iLayerId . '/' . $x . '/' . $y;
+  if (!isset($found[$key]))
+  {
+    $found[$key] = is_file(mapExportVectorFile($iLayerId, $x, $y));
+  }
+  return $found[$key];
+}
+
+// The vector tiles of the page: array of array('x', 'y', 'head' (the JSON), 'operators'), and if they cover all of it
+function mapExportLoadVectorTiles($iLayerId, $iPage)
+{
+  list($tx0, $ty0, $tx1, $ty1, $size) = mapExportVectorTileRange($iPage['left'], $iPage['top'], $iPage['right'], $iPage['bottom']);
+  $tiles = array();
+  $full = true;
+  for ($ty = $ty0; $ty <= $ty1; $ty++)
+  {
+    for ($tx = $tx0; $tx <= $tx1; $tx++)
+    {
+      $file = mapExportVectorFile($iLayerId, $tx, $ty);
+      $data = is_file($file) ? @file_get_contents($file) : false;
+      $data = $data === false ? false : @gzuncompress($data);
+      $newline = $data === false ? false : strpos($data, "\n");
+      $head = $newline === false ? null : json_decode(substr($data, 0, $newline), true);
+      if (!is_array($head))
+      {
+        $full = false;
+        continue;
+      }
+      $full = $full && !empty($head['full']);
+      $tiles[] = array('x' => $tx, 'y' => $ty, 'size' => $size, 'head' => $head, 'operators' => substr($data, $newline + 1));
+      unset($data);
+    }
+  }
+  return array('tiles' => $tiles, 'full' => $full);
+}
+
+// The 8 x 8 cells of a vector tile that its cover holds completely (the PNG tiles 3 zoom levels down): 8 rows from
+// the top, the highest bit of a row is the left cell. A tile without "cells" (older) only when it is full.
+function mapExportVectorCells($iHead)
+{
+  if (!empty($iHead['full']))
+  {
+    return array_fill(0, 8, 255);
+  }
+  $rows = array_fill(0, 8, 0);
+  if (isset($iHead['cells']) && is_string($iHead['cells']) && preg_match('/^[0-9a-f]{16}$/', $iHead['cells']))
+  {
+    for ($r = 0; $r < 8; $r++)
+    {
+      $rows[$r] = hexdec(substr($iHead['cells'], 2 * $r, 2));
+    }
+  }
+  return $rows;
+}
+
+// Do the vector maps cover the PNG tile (x, y) completely ($iShift zoom levels under the vector tiles)
+function mapExportVectorCovers($iCells, $iShift, $iX, $iY)
+{
+  if ($iShift < 0)
+  {
+    return false;
+  }
+  $key = ($iX >> $iShift) . ',' . ($iY >> $iShift);
+  if (!isset($iCells[$key]))
+  {
+    return false;
+  }
+  $rows = $iCells[$key];
+  if ($iShift >= 3)
+  {
+    $col = ($iX >> ($iShift - 3)) & 7;
+    $row = ($iY >> ($iShift - 3)) & 7;
+    return (($rows[$row] >> (7 - $col)) & 1) == 1;
+  }
+  // A larger PNG tile, all its cells
+  $n = 1 << (3 - $iShift);
+  $col0 = ($iX & ((1 << $iShift) - 1)) * $n;
+  $row0 = ($iY & ((1 << $iShift) - 1)) * $n;
+  for ($row = $row0; $row < $row0 + $n; $row++)
+  {
+    for ($col = $col0; $col < $col0 + $n; $col++)
+    {
+      if ((($rows[$row] >> (7 - $col)) & 1) == 0)
+      {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// The matrix from the metres of a vector tile (x right, y down from its upper left corner) to mm on the page
+function mapExportVectorTileMatrix($iLayout, $iPage, $iMetersPerMm, $iTile)
+{
+  $left = $iTile['x'] * $iTile['size'] - MAP_EXPORT_HALF_WORLD;
+  $top = MAP_EXPORT_HALF_WORLD - $iTile['y'] * $iTile['size'];
+  return array(1 / $iMetersPerMm, 0, 0, 1 / $iMetersPerMm,
+               $iLayout['mapX'] + ($left - $iPage['left']) / $iMetersPerMm, $iLayout['mapY'] + ($iPage['top'] - $top) / $iMetersPerMm);
+}
+
+// The clip path (mm on the page) of where the PNG tiles are drawn: the map without the cover of the vector tiles (even-odd)
+function mapExportVectorRasterClip($iLayout, $iPage, $iMetersPerMm, $iVectors)
+{
+  $n = 'mapExportNumber';
+  // A rectangle around the map, the covers are holes in it
+  $path = sprintf("%s %s %s %s re\n", $n($iLayout['mapX'] - 10), $n($iLayout['mapY'] - 10), $n($iLayout['mapWidth'] + 20), $n($iLayout['mapHeight'] + 20));
+  foreach ($iVectors['tiles'] as $tile)
+  {
+    $m = mapExportVectorTileMatrix($iLayout, $iPage, $iMetersPerMm, $tile);
+    if (!empty($tile['head']['full']))
+    {
+      $rings = array(array(0, 0, $tile['size'], 0, $tile['size'], $tile['size'], 0, $tile['size']));
+    }
+    else
+    {
+      $rings = isset($tile['head']['cover']) && is_array($tile['head']['cover']) ? $tile['head']['cover'] : array();
+    }
+    foreach ($rings as $ring)
+    {
+      for ($i = 0; $i + 1 < count($ring); $i += 2)
+      {
+        $path .= $n($m[0] * $ring[$i] + $m[4]) . ' ' . $n($m[3] * $ring[$i + 1] + $m[5]) . ($i == 0 ? " m\n" : " l\n");
+      }
+      $path .= "h\n";
+    }
+  }
+  return $path . "W* n\n";
+}
+
+// Draws the vector tiles on the page (inside the clip of the map), each clipped to its tile
+function mapExportDrawVectors($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iVectors)
+{
+  $k = MAP_EXPORT_PT_PER_MM;
+  // mercator (y = -northing) -> mm on the page -> points of the page (y up), for the patterns
+  $toPage = mapExportMatrixMultiply(
+    array(1 / $iMetersPerMm, 0, 0, 1 / $iMetersPerMm, $iLayout['mapX'] - $iPage['left'] / $iMetersPerMm, $iLayout['mapY'] + $iPage['top'] / $iMetersPerMm),
+    array($k, 0, 0, -$k, 0, $iPdfPage->heightMm * $k));
+  $done = 0;
+  mapExportReportProgress('map', 0, count($iVectors['tiles']));
+  foreach ($iVectors['tiles'] as $tile)
+  {
+    $patterns = isset($tile['head']['patterns']) && is_array($tile['head']['patterns']) ? $tile['head']['patterns'] : array();
+    $operators = preg_replace_callback('/\/@([PG]):([^@]+)@/', function ($iMatch) use ($iPdfPage, $patterns, $toPage) {
+      if ($iMatch[1] == 'G')
+      {
+        $opacity = max(0, min(1, floatval($iMatch[2])));
+        return '/' . $iPdfPage->extGState($opacity, $opacity, 'normal');
+      }
+      if (!isset($patterns[$iMatch[2]]))
+      {
+        return '/DeviceRGB';
+      }
+      $pattern = $patterns[$iMatch[2]];
+      return '/' . $iPdfPage->pattern($iMatch[2], $pattern['w'], $pattern['h'], mapExportMatrixMultiply($pattern['m'], $toPage), $pattern['ops']);
+    }, $tile['operators']);
+    $m = mapExportVectorTileMatrix($iLayout, $iPage, $iMetersPerMm, $tile);
+    $iPdfPage->add(sprintf("q %s cm 0 0 %s %s re W n\n", implode(' ', array_map('mapExportPreciseNumber', $m)),
+                           mapExportPreciseNumber($tile['size']), mapExportPreciseNumber($tile['size'])));
+    $iPdfPage->add($operators);
+    $iPdfPage->add("Q\n");
+    mapExportReportProgress('map', ++$done, count($iVectors['tiles']));
+  }
+}
+
+// The course PNG laid on the map as images (multiplied, as purple print over the map), when the map is vectors.
+// Each piece is on white (white multiplied changes nothing), at its place and in its own resolution.
+function mapExportDrawCourseImages($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iCourseImages)
+{
+  if (is_null($iCourseImages))
+  {
+    return;
+  }
+  $blend = $iPdfPage->extGState(1, 1, 'multiply');
+  foreach (call_user_func($iCourseImages, $iPage['left'], $iPage['top'], $iPage['right'], $iPage['bottom']) as $source)
+  {
+    $image = isset($source['image']) ? $source['image'] : call_user_func($source['load']);
+    if ($image === false || is_null($image))
+    {
+      continue;
+    }
+    $flat = imagecreatetruecolor(imagesx($image), imagesy($image));
+    imagefill($flat, 0, 0, imagecolorallocate($flat, 255, 255, 255));
+    imagealphablending($flat, true);
+    imagecopy($flat, $image, 0, 0, 0, 0, imagesx($image), imagesy($image));
+    if (!isset($source['image']))
+    {
+      mapExportImageDestroy($image);
+    }
+    $name = $iPdfPage->addGdImage($flat);
+    mapExportImageDestroy($flat);
+    $iPdfPage->add('q /' . $blend . " gs\n");
+    $iPdfPage->drawImage($name, $iLayout['mapX'] + ($source['left'] - $iPage['left']) / $iMetersPerMm,
+                         $iLayout['mapY'] + ($iPage['top'] - $source['top']) / $iMetersPerMm,
+                         $source['width'] * $source['pixelSize'] / $iMetersPerMm, $source['height'] * $source['pixelSize'] / $iMetersPerMm);
+    $iPdfPage->add("Q\n");
+  }
+}
+
+// Draws the map of the page on the PDF page, clipped to the map. In the high quality the vector maps are drawn where
+// they are, and the PNG tiles only where they aren't (not read at all when the vector maps cover the page). With
+// $iOsm (mapExportOsmState) OpenStreetMap is drawn where neither is.
+function mapExportDrawMap($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId, $iZoom, $iCourseImages, $iOsm = null)
+{
+  if (!mapExportUseVectors($iLayerId, $iZoom))
+  {
+    mapExportDrawRaster($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId, $iZoom, $iCourseImages, null, null, $iOsm);
+    return;
+  }
+  $vectors = mapExportLoadVectorTiles($iLayerId, $iPage);
+  if (count($vectors['tiles']) == 0)
+  {
+    mapExportDrawRaster($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId, $iZoom, $iCourseImages, null, null, $iOsm);
+    return;
+  }
+  if (!$vectors['full'])
+  {
+    // The PNG tiles that the vector maps cover completely aren't read
+    $cells = array();
+    foreach ($vectors['tiles'] as $tile)
+    {
+      $cells[$tile['x'] . ',' . $tile['y']] = mapExportVectorCells($tile['head']);
+    }
+    $shift = $iZoom - mapExportVectorZoom();
+    $skip = function ($iX, $iY) use ($cells, $shift) {
+      return mapExportVectorCovers($cells, $shift, $iX, $iY);
+    };
+    mapExportDrawRaster($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId, $iZoom, null,
+                        mapExportVectorRasterClip($iLayout, $iPage, $iMetersPerMm, $vectors), $skip, $iOsm);
+  }
+  $iPdfPage->add(sprintf("q %s %s %s %s re W n\n", mapExportNumber($iLayout['mapX']), mapExportNumber($iLayout['mapY']),
+                         mapExportNumber($iLayout['mapWidth']), mapExportNumber($iLayout['mapHeight'])));
+  mapExportDrawVectors($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $vectors);
+  unset($vectors);
+  mapExportDrawCourseImages($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iCourseImages);
+  $iPdfPage->add("Q\n");
+}
+
+// Draws the PNG tiles of the page on the PDF page, clipped to the map (and to $iClip, PDF path operators with W n,
+// when it isn't null, the tiles $iSkipTile tells are not read). It is made in strips of whole tile rows (a large map
 // is never in memory) that are put together to one image, the tiles exactly at their pixels. Without zlib's
 // deflate_init the strips are images of their own, each at its exact place and size with one row more under it (the
 // same pixels as the first row of the next strip that is drawn over it), so no thin line is seen between them.
-function mapExportDrawMap($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId, $iZoom, $iCourseImages)
+// With $iOsm (mapExportOsmState) the map is MAP_EXPORT_OSM_KEY where it isn't drawn, that colour is transparent in the
+// PDF, and the OpenStreetMap tiles over the holes are drawn under it (put in before the strips when they are done).
+function mapExportDrawRaster($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId, $iZoom, $iCourseImages, $iClip, $iSkipTile = null,
+                             $iOsm = null)
 {
   $resolution = mapExportResolution($iZoom);
   list($px0, $py0, $px1, $py1) = mapExportPixelWindow($iPage, $iZoom);
@@ -413,6 +1049,15 @@ function mapExportDrawMap($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId,
   $rowsPerStrip = max(1, intval(floor(floatval(mapExportSetting('cMAP_EXPORT_STRIP_PIXELS', 6000000)) / ($width * 256))));
   $iPdfPage->add(sprintf("q %s %s %s %s re W n\n", mapExportNumber($iLayout['mapX']), mapExportNumber($iLayout['mapY']),
                          mapExportNumber($iLayout['mapWidth']), mapExportNumber($iLayout['mapHeight'])));
+  if (!is_null($iClip))
+  {
+    $iPdfPage->add($iClip);
+  }
+  $holes = is_null($iOsm) ? null : (object) array('cells' => array(), 'checked' => array());
+  $background = is_null($iOsm) ? 0xFFFFFF : MAP_EXPORT_OSM_KEY;
+  $colorKey = is_null($iOsm) ? null : MAP_EXPORT_OSM_KEY;
+  // Where OpenStreetMap goes, under the strips
+  $osmAt = strlen($iPdfPage->content);
   $x = $iLayout['mapX'] + ($px0 * $resolution - MAP_EXPORT_HALF_WORLD - $iPage['left']) / $iMetersPerMm;
   $y = $iLayout['mapY'] + ($iPage['top'] - (MAP_EXPORT_HALF_WORLD - $py0 * $resolution)) / $iMetersPerMm;
   $strips = intval(ceil(($py1 - intval(floor($py0 / 256)) * 256) / ($rowsPerStrip * 256)));
@@ -424,13 +1069,16 @@ function mapExportDrawMap($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId,
     for ($stripY0 = $py0; $stripY0 < $py1; $stripY0 = $stripY1)
     {
       $stripY1 = min($py1, (intval(floor($stripY0 / 256)) + $rowsPerStrip) * 256);
-      $strip = mapExportRasterWindow($iLayerId, $iZoom, $px0, $stripY0, $px1, $stripY1, $iCourseImages);
+      $noCache = null;
+      $strip = mapExportRasterWindow($iLayerId, $iZoom, $px0, $stripY0, $px1, $stripY1, $iCourseImages, $noCache, $iSkipTile, $background,
+                                     $holes);
       $iPdfPage->addStrip($strip);
       mapExportImageDestroy($strip);
       mapExportReportProgress('map', ++$done, $strips);
     }
-    $name = $iPdfPage->endStripImage();
+    $name = $iPdfPage->endStripImage($colorKey);
     $iPdfPage->drawImage($name, $x, $y, $width * $mmPerPixel, ($py1 - $py0) * $mmPerPixel);
+    mapExportDrawOsmUnder($iPdfPage, $osmAt, $iLayout, $iPage, $iMetersPerMm, $iZoom, $holes, $iOsm, $px0, $py0, $px1, $py1);
     $iPdfPage->add("Q\n");
     return;
   }
@@ -441,8 +1089,9 @@ function mapExportDrawMap($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId,
   {
     $stripY1 = min($py1, (intval(floor($stripY0 / 256)) + $rowsPerStrip) * 256);
     $renderY1 = $stripY1 < $py1 ? $stripY1 + 1 : $stripY1;
-    $strip = mapExportRasterWindow($iLayerId, $iZoom, $px0, $stripY0, $px1, $renderY1, $iCourseImages, $tileCache);
-    $name = $iPdfPage->addGdImage($strip);
+    $strip = mapExportRasterWindow($iLayerId, $iZoom, $px0, $stripY0, $px1, $renderY1, $iCourseImages, $tileCache, $iSkipTile, $background,
+                                   $holes);
+    $name = $iPdfPage->addGdImage($strip, $colorKey);
     mapExportImageDestroy($strip);
     $y = $iLayout['mapY'] + ($iPage['top'] - (MAP_EXPORT_HALF_WORLD - $stripY0 * $resolution)) / $iMetersPerMm;
     $iPdfPage->drawImage($name, $x, $y, $width * $mmPerPixel, ($renderY1 - $stripY0) * $mmPerPixel);
@@ -462,18 +1111,68 @@ function mapExportDrawMap($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId,
     }
     $stripY0 = $stripY1;
   }
+  mapExportDrawOsmUnder($iPdfPage, $osmAt, $iLayout, $iPage, $iMetersPerMm, $iZoom, $holes, $iOsm, $px0, $py0, $px1, $py1);
   $iPdfPage->add("Q\n");
 }
 
-// The map of the page as a small JPEG (data url) for the preview, with its rectangle in mm on the page
-function mapExportPreviewImage($iLayout, $iPage, $iMetersPerMm, $iLayerId, $iCourseImages, $iMaxPixels)
+// OpenStreetMap over the holes of the map as one image (at its own zoom level, much smaller than at the zoom level of
+// the map), put in at $iAt of the content of the page: under the map, inside its clip
+function mapExportDrawOsmUnder($iPdfPage, $iAt, $iLayout, $iPage, $iMetersPerMm, $iZoom, $iHoles, $iOsm, $iPx0, $iPy0, $iPx1, $iPy1)
+{
+  if (is_null($iOsm) || is_null($iHoles) || count($iHoles->cells) == 0)
+  {
+    return;
+  }
+  $mosaic = mapExportOsmMosaic($iZoom, $iHoles->cells, $iPx0, $iPy0, $iPx1, $iPy1, $iOsm);
+  if (is_null($mosaic))
+  {
+    return;
+  }
+  $name = $iPdfPage->addGdImage($mosaic['image']);
+  $size = 256 * $mosaic['resolution'] / $iMetersPerMm;
+  $operators = $iPdfPage->imageOperators($name, $iLayout['mapX'] + ($mosaic['left'] - $iPage['left']) / $iMetersPerMm,
+                                         $iLayout['mapY'] + ($iPage['top'] - $mosaic['top']) / $iMetersPerMm,
+                                         imagesx($mosaic['image']) / 256 * $size, imagesy($mosaic['image']) / 256 * $size);
+  mapExportImageDestroy($mosaic['image']);
+  $iPdfPage->insert($iAt, $operators);
+}
+
+// The map of the page as a small JPEG (data url) for the preview, with its rectangle in mm on the page. With $iOsm
+// (mapExportOsmState) OpenStreetMap is under the map where it isn't drawn, 'osm' tells if any of it is seen.
+function mapExportPreviewImage($iLayout, $iPage, $iMetersPerMm, $iLayerId, $iCourseImages, $iMaxPixels, $iOsm = null)
 {
   $zoom = intval(mapExportSetting('cMAP_EXPORT_ZOOM_PREVIEW', 15));
   $resolution = mapExportResolution($zoom);
   list($px0, $py0, $px1, $py1) = mapExportPixelWindow($iPage, $zoom);
-  $raster = mapExportRasterWindow($iLayerId, $zoom, $px0, $py0, $px1, $py1, $iCourseImages);
+  $holes = is_null($iOsm) ? null : (object) array('cells' => array(), 'checked' => array());
+  $noCache = null;
+  $raster = mapExportRasterWindow($iLayerId, $zoom, $px0, $py0, $px1, $py1, $iCourseImages, $noCache, null,
+                                  is_null($iOsm) ? 0xFFFFFF : MAP_EXPORT_OSM_KEY, $holes);
   $width = $px1 - $px0;
   $height = $py1 - $py0;
+  if (!is_null($holes))
+  {
+    // OpenStreetMap (made as large as the map) on white, the map over it without the colour where it isn't drawn
+    $background = imagecreatetruecolor($width, $height);
+    imagefill($background, 0, 0, imagecolorallocate($background, 255, 255, 255));
+    $mosaic = count($holes->cells) == 0 ? null : mapExportOsmMosaic($zoom, $holes->cells, $px0, $py0, $px1, $py1, $iOsm);
+    if (!is_null($mosaic))
+    {
+      $factor = $mosaic['resolution'] / $resolution;
+      $scaled = imagecreatetruecolor(intval(round(imagesx($mosaic['image']) * $factor)), intval(round(imagesy($mosaic['image']) * $factor)));
+      imagecopyresampled($scaled, $mosaic['image'], 0, 0, 0, 0, imagesx($scaled), imagesy($scaled), imagesx($mosaic['image']),
+                         imagesy($mosaic['image']));
+      mapExportImageDestroy($mosaic['image']);
+      mapExportCopyClipped($background, $scaled, intval(round(($mosaic['left'] + MAP_EXPORT_HALF_WORLD) / $resolution)) - $px0,
+                           intval(round((MAP_EXPORT_HALF_WORLD - $mosaic['top']) / $resolution)) - $py0);
+      mapExportImageDestroy($scaled);
+    }
+    imagecolortransparent($raster, imagecolorallocate($raster, (MAP_EXPORT_OSM_KEY >> 16) & 0xFF, (MAP_EXPORT_OSM_KEY >> 8) & 0xFF,
+                                                      MAP_EXPORT_OSM_KEY & 0xFF));
+    imagecopy($background, $raster, 0, 0, 0, 0, $width, $height);
+    mapExportImageDestroy($raster);
+    $raster = $background;
+  }
   $factor = min(1, $iMaxPixels / max($width, $height));
   if ($factor < 1)
   {
@@ -491,7 +1190,8 @@ function mapExportPreviewImage($iLayout, $iPage, $iMetersPerMm, $iLayerId, $iCou
     'x' => $iLayout['mapX'] + ($px0 * $resolution - MAP_EXPORT_HALF_WORLD - $iPage['left']) / $iMetersPerMm,
     'y' => $iLayout['mapY'] + ($iPage['top'] - (MAP_EXPORT_HALF_WORLD - $py0 * $resolution)) / $iMetersPerMm,
     'width' => $width * $resolution / $iMetersPerMm,
-    'height' => $height * $resolution / $iMetersPerMm
+    'height' => $height * $resolution / $iMetersPerMm,
+    'osm' => !is_null($iOsm) && $iOsm->used
   );
 }
 
@@ -770,6 +1470,59 @@ function mapExportMoney($iAmount)
   return number_format($iAmount, $iAmount == round($iAmount) ? 0 : 2, ',', ' ') . ' kr';
 }
 
+// The copyright of the page: the club with the years the maps on it are drawn (pageYears of the order, the newest
+// where the areas overlap), and OpenStreetMap when it fills some of the page
+function mapExportAttribution($iOrder, $iPageIndex, $iOsmUsed)
+{
+  $lines = array();
+  $p = $iOrder['parameters'];
+  $years = isset($p['pageYears']) && is_array($p['pageYears']) && isset($p['pageYears'][$iPageIndex]) ? $p['pageYears'][$iPageIndex] : null;
+  $club = mapExportClubName();
+  if (is_array($years) && count($years) == 2 && $club != '')
+  {
+    $lines[] = '© ' . $club . ' ' . mapExportYearsText($years);
+  }
+  if ($iOsmUsed)
+  {
+    $lines[] = MAP_EXPORT_OSM_ATTRIBUTION;
+  }
+  return $lines;
+}
+
+// The copyright at the bottom right of the map in 9 pt, 10 mm between the lines (the last one at the right), on a
+// little white so it is read on any map. A frame moves it with attributionRight and attributionBottom in its layout
+// (mm on the page), e.g. above what the frame draws over the map.
+function mapExportAttributionSvg($iLayout, $iLines)
+{
+  if (count($iLines) == 0)
+  {
+    return '';
+  }
+  $n = 'mapExportSvgNumber';
+  $size = 9 * 25.4 / 72;
+  $gap = 10;
+  $pad = 0.8;
+  $right = isset($iLayout['attributionRight']) ? $iLayout['attributionRight'] : $iLayout['mapX'] + $iLayout['mapWidth'] - 1;
+  $bottom = isset($iLayout['attributionBottom']) ? $iLayout['attributionBottom'] : $iLayout['mapY'] + $iLayout['mapHeight'] - 1;
+  $widths = array();
+  foreach ($iLines as $line)
+  {
+    $widths[] = mapExportTextWidth($line, $size, false);
+  }
+  $total = array_sum($widths) + $gap * (count($iLines) - 1);
+  // From the top of the capital letters to the bottom of g and p
+  $baseline = $bottom - $pad - 0.22 * $size;
+  $svg = sprintf('<rect x="%s" y="%s" width="%s" height="%s" rx="0.6" fill="#ffffff" fill-opacity="0.8"/>', $n($right - $total - 2 * $pad),
+                 $n($baseline - 0.78 * $size - $pad), $n($total + 2 * $pad), $n($size + 2 * $pad));
+  $x = $right - $pad - $total;
+  foreach ($iLines as $index => $line)
+  {
+    $svg .= mapExportSvgText($x, $baseline, $line, $size, false, 'start', '#000000');
+    $x += $widths[$index] + $gap;
+  }
+  return $svg;
+}
+
 // The texts of the frame
 function mapExportFrameInfo($iOrder, $iPackage, $iCourse, $iPageIndex, $iPreview)
 {
@@ -869,8 +1622,9 @@ function mapExportOrderCode($iOrderId)
   return 'K' . intval($iOrderId);
 }
 
-// The SVG of a page: the map (as an image in the preview, drawn in strips in the PDF), the course and the frame
-function mapExportPageSvg($iLayout, $iPage, $iMetersPerMm, $iOrder, $iPackage, $iCourse, $iMapImage)
+// The SVG of a page: the map (as an image in the preview, drawn in strips in the PDF), the course, the frame and the
+// copyright ($iOsmUsed: OpenStreetMap fills some of the page)
+function mapExportPageSvg($iLayout, $iPage, $iMetersPerMm, $iOrder, $iPackage, $iCourse, $iMapImage, $iWatermark = '', $iOsmUsed = false)
 {
   $w = $iLayout['pageWidth'];
   $h = $iLayout['pageHeight'];
@@ -889,7 +1643,12 @@ function mapExportPageSvg($iLayout, $iPage, $iMetersPerMm, $iOrder, $iPackage, $
   {
     $svg .= mapExportCourseSvg($iLayout, $iPage, $iMetersPerMm, $iCourse, $iPackage['circleMm']);
   }
+  if ($iWatermark != '')
+  {
+    $svg .= mapExportWatermarkSvg($iLayout, $iWatermark);
+  }
   $svg .= mapExportFrameSvg($iLayout, mapExportFrameInfo($iOrder, $iPackage, $iCourse, $iPage['index'], !is_null($iMapImage)));
+  $svg .= mapExportAttributionSvg($iLayout, mapExportAttribution($iOrder, $iPage['index'], $iOsmUsed));
   return $svg . '</svg>';
 }
 
@@ -975,11 +1734,13 @@ function mapExportMaxGrid()
   return array(max(1, intval(mapExportSetting('cMAP_EXPORT_MAX_COLS', 3))), max(1, intval(mapExportSetting('cMAP_EXPORT_MAX_ROWS', 3))));
 }
 
-// How much of each page has the map (0-1), the part of the tiles of the zoom level that are on the server
+// How much of each page has the map (0-1), the part of the tiles of the zoom level that are on the server (or are
+// under a vector tile, when the zoom level uses the vector maps)
 function mapExportCoverage($iLayerId, $iZoom, $iPages)
 {
   $coverage = array();
   $tiles = intval(pow(2, $iZoom));
+  $vectors = mapExportUseVectors($iLayerId, $iZoom);
   foreach ($iPages as $page)
   {
     list($px0, $py0, $px1, $py1) = mapExportPixelWindow($page, $iZoom);
@@ -991,7 +1752,7 @@ function mapExportCoverage($iLayerId, $iZoom, $iPages)
       {
         $count++;
         $file = $tx >= 0 && $ty >= 0 && $tx < $tiles && $ty < $tiles ? mapExportTileFile($iLayerId, $iZoom, $tx, $ty) : '';
-        if ($file != '' && is_file($file))
+        if (($file != '' && is_file($file)) || ($vectors && mapExportHasVectorTile($iLayerId, $iZoom, $tx, $ty)))
         {
           $found++;
         }
@@ -1002,9 +1763,10 @@ function mapExportCoverage($iLayerId, $iZoom, $iPages)
   return $coverage;
 }
 
-// One item of the order checked, with what the server decides (the pages of a course, the zoom level, the price).
-// Has 'error' when something is wrong, so the quote can tell it for each item.
-function mapExportCheckItem($iInput, $iQuality)
+// One item of the order checked, with what the server decides (the pages of a course, the zoom level, the price of
+// each page). Has 'error' when something is wrong, so the quote can tell it for each item. $iOsm: OpenStreetMap where
+// the orienteering map isn't drawn.
+function mapExportCheckItem($iInput, $iQuality, $iOsm = false)
 {
   global $cMAP_EXPORT_PAPERS, $cMAP_EXPORT_ORIENTATIONS, $cMAP_EXPORT_MAX_COPIES;
   $value = function ($iName, $iDefault = null) use ($iInput) {
@@ -1112,18 +1874,51 @@ function mapExportCheckItem($iInput, $iQuality)
     }
   }
   $pages = $p['cols'] * $p['rows'];
-  $amount = mapExportPrice($prices, $iQuality, $p['paper'], $pages, $p['copies']);
-  if (is_null($amount))
+  if (is_null(mapExportPrice($prices, $iQuality, $p['paper'], 1, 1)))
   {
     return array('error' => mapExportQualityName($iQuality) . ' på ' . $p['paper'] . ' säljs inte.');
   }
   $p['zoom'] = mapExportZoom($iQuality, $p['scale'], $p['lat']);
+  // OpenStreetMap where the orienteering map isn't drawn
+  $p['osm'] = $iOsm && mapExportOsmEnabled();
+  $layout = mapExportFrameLayout($p['paper'], $p['orientation'], $p['frame']);
+  $grid = mapExportGrid($layout, $p['scale'], $p['lng'], $p['lat'], $p['cols'], $p['rows']);
+
+  // The years the maps of each page are drawn (saved, the copyright of the page), and the price of each page: a page
+  // where less than MAP_EXPORT_NEW_MIN_PERCENT of the whole page is drawn after the break year has the price of the
+  // older maps (not a training package, it has its own prices)
+  $shapes = mapExportAreaShapes($p['layerId']);
+  $old = is_null($package) ? mapExportOldPrices() : null;
+  $p['pageYears'] = array();
+  $p['pageOld'] = array();
+  $p['pageNewer'] = array();
+  $p['pageAmounts'] = array();
+  $amount = 0;
+  foreach ($grid['pages'] as $page)
+  {
+    $years = mapExportRectYearRange($shapes, $page['left'], $page['top'], $page['right'], $page['bottom']);
+    $isOld = false;
+    $newer = null;
+    if (!is_null($old) && !is_null($years))
+    {
+      // Of the whole page (also where no map is drawn)
+      $newer = mapExportRectNewerPercent($shapes, $page['left'], $page['top'], $page['right'], $page['bottom'],
+                                         $old['breakYear'], 48, true);
+      $isOld = $newer < MAP_EXPORT_NEW_MIN_PERCENT;
+    }
+    $price = $isOld ? $old['prices'][$iQuality][$p['paper']] : $prices[$iQuality][$p['paper']];
+    $pageAmount = round($price['base'] + max(0, $p['copies'] - 1) * $price['copy'], 2);
+    $p['pageYears'][] = $years;
+    $p['pageOld'][] = $isOld;
+    // How much of the whole page (%) is drawn after the break year, null = no break year or no area
+    $p['pageNewer'][] = $newer;
+    $p['pageAmounts'][] = $pageAmount;
+    $amount = round($amount + $pageAmount, 2);
+  }
   $p['amount'] = $amount;
   $p['pages'] = $pages;
 
   // Every page must have something of the map in the quality (the best zoom level is often not everywhere)
-  $layout = mapExportFrameLayout($p['paper'], $p['orientation'], $p['frame']);
-  $grid = mapExportGrid($layout, $p['scale'], $p['lng'], $p['lat'], $p['cols'], $p['rows']);
   $coverage = mapExportCoverage($p['layerId'], $p['zoom'], $grid['pages']);
   $item = array('parameters' => $p, 'package' => $package, 'course' => $course, 'amount' => $amount, 'pages' => $pages,
                 'copies' => $p['copies'], 'coverage' => $coverage);
@@ -1156,10 +1951,11 @@ function mapExportQuote($iInput)
   {
     trigger_error('Välj 1-20 kartor.', E_USER_ERROR);
   }
-  $order = array('quality' => $quality, 'items' => array(), 'amount' => 0, 'pages' => 0, 'copies' => 0);
+  $osm = isset($iInput->osm) && $iInput->osm === true;
+  $order = array('quality' => $quality, 'osm' => $osm, 'items' => array(), 'amount' => 0, 'pages' => 0, 'copies' => 0);
   foreach ($iInput->items as $input)
   {
-    $item = mapExportCheckItem($input, $quality);
+    $item = mapExportCheckItem($input, $quality, $osm);
     $order['items'][] = $item;
     if (!isset($item['error']))
     {
@@ -1197,7 +1993,8 @@ function mapExportItemTitle($iItem)
   $what = is_null($iItem['package']) ? 'Karta' : $iItem['package']['title'] . ' – ' . $iItem['course']['name'];
   return $what . ', ' . $iItem['pages'] . ($iItem['pages'] == 1 ? ' sida ' : ' sidor ') . $p['paper'] .
          ($p['orientation'] == 'LANDSCAPE' ? ' liggande' : ' stående') . ', 1:' . mapExportThousands($p['scale']) . ', ' .
-         mapExportStrToLower(mapExportQualityName($p['quality'])) . ', ' . mapExportCopies($iItem['copies']);
+         mapExportStrToLower(mapExportQualityName($p['quality'])) . (empty($p['osm']) ? '' : ', med OpenStreetMap') . ', ' .
+         mapExportCopies($iItem['copies']);
 }
 
 // What the order is, all items
@@ -1251,12 +2048,49 @@ function mapExportItemOrder($iOrder, $iItemIndex)
   );
 }
 
-// The preview of all pages of all items as SVG
+// A text over the whole map of the preview (e.g. EJ BETALD), at 45 degrees, about ten on a page: half transparent red
+// with a white edge under it, so it is seen on a light and a dark map. In rows, every other row moved half a step.
+function mapExportWatermarkSvg($iLayout, $iText, $iCount = 10)
+{
+  $n = 'mapExportSvgNumber';
+  $x0 = $iLayout['mapX'];
+  $y0 = $iLayout['mapY'];
+  $width = $iLayout['mapWidth'];
+  $height = $iLayout['mapHeight'];
+  // The room of one text, and the text a little longer than the room is wide (it is at 45 degrees)
+  $step = sqrt($width * $height / max(1, $iCount));
+  $stepX = 1.15 * $step;
+  $stepY = 0.87 * $step;
+  $size = 0.85 * $step / max(0.1, mapExportTextWidth($iText, 1, true));
+  $svg = sprintf('<g clip-path="url(#mapClip)" font-family="Helvetica, Arial, sans-serif" font-weight="bold" font-size="%s" ' .
+                 'text-anchor="middle" fill="#c4001a" fill-opacity="0.6" stroke="#ffffff" stroke-opacity="0.8" stroke-width="%s" ' .
+                 'stroke-linejoin="round" paint-order="stroke">',
+                 $n($size), $n($size * 0.08));
+  $rows = (int) ceil($height / $stepY) + 1;
+  $cols = (int) ceil($width / $stepX) + 1;
+  for ($row = 0; $row < $rows; $row++)
+  {
+    // From the middle of the map
+    $cy = $y0 + $height / 2 + ($row - ($rows - 1) / 2) * $stepY;
+    for ($col = -1; $col <= $cols; $col++)
+    {
+      $cx = $x0 + $width / 2 + ($col - ($cols - 1) / 2 + ($row % 2) * 0.5) * $stepX;
+      // The middle of the capital letters at the point
+      $svg .= sprintf('<text x="%s" y="%s" transform="rotate(-45 %s %s)">%s</text>', $n($cx), $n($cy + 0.36 * $size), $n($cx), $n($cy),
+                      mapExportXml($iText));
+    }
+  }
+  return $svg . '</g>';
+}
+
+// The preview of all pages of all items as SVG: array('items', 'warnings' (e.g. OpenStreetMap that couldn't be had))
 function mapExportPreview($iOrder)
 {
   $order = array('orderId' => 0, 'parameters' => mapExportOrderParameters($iOrder), 'status' => $iOrder['amount'] > 0 ? 'UNPAID' : 'FREE',
                  'creDate' => date('Y-m-d H:i:s'));
   $result = array();
+  $warnings = array();
+  $previewZoom = intval(mapExportSetting('cMAP_EXPORT_ZOOM_PREVIEW', 15));
   foreach ($iOrder['items'] as $index => $item)
   {
     $itemOrder = mapExportItemOrder($order, $index);
@@ -1267,12 +2101,21 @@ function mapExportPreview($iOrder)
     $pages = array();
     foreach ($grid['pages'] as $page)
     {
-      $image = mapExportPreviewImage($layout, $page, $grid['metersPerMm'], $p['layerId'], $courseImages, 900);
-      $pages[] = mapExportPageSvg($layout, $page, $grid['metersPerMm'], $itemOrder, $item['package'], $item['course'], $image);
+      // OpenStreetMap as in the PDF, at most the zoom level of the preview
+      $osm = empty($p['osm']) ? null : mapExportOsmState($p['scale'], $p['lat'], min($p['zoom'], $previewZoom));
+      $image = mapExportPreviewImage($layout, $page, $grid['metersPerMm'], $p['layerId'], $courseImages, 900, $osm);
+      // EJ BETALD over the map until it is paid (not on a free map)
+      $pages[] = mapExportPageSvg($layout, $page, $grid['metersPerMm'], $itemOrder, $item['package'], $item['course'], $image,
+                                  $iOrder['amount'] > 0 ? 'EJ BETALD' : '', $image['osm']);
+      $warning = mapExportOsmWarning($osm);
+      if (!is_null($warning) && !in_array($warning, $warnings, true))
+      {
+        $warnings[] = $warning;
+      }
     }
     $result[] = array('title' => $p['title'], 'landscape' => $p['orientation'] == 'LANDSCAPE', 'pages' => $pages);
   }
-  return $result;
+  return array('items' => $result, 'warnings' => $warnings);
 }
 
 // The example of the layer (cMAP_EXPORT_EXAMPLES: lng, lat, meters) and its zoom levels, null when it has none
@@ -1482,10 +2325,13 @@ function mapExportRenderPage($iItemOrder, $iPageIndex, $iContext = null)
   $page = $context['grid']['pages'][$iPageIndex];
   $layout = $context['layout'];
   $pdfPage = new MapExportPdfPage($layout['pageWidth'], $layout['pageHeight'], $dir);
+  // OpenStreetMap where the orienteering map isn't drawn (when the server still has it)
+  $osm = !empty($p['osm']) && mapExportOsmEnabled() ? mapExportOsmState($p['scale'], $p['lat'], $p['zoom']) : null;
   mapExportDrawMap($pdfPage, $layout, $page, $context['grid']['metersPerMm'], mapExportLayerId(isset($p['layerId']) ? $p['layerId'] : null),
-                   $p['zoom'], mapExportCourseChunks($context['course']));
+                   $p['zoom'], mapExportCourseChunks($context['course']), $osm);
   $svg = new MapExportSvg($pdfPage);
-  $svg->draw(mapExportPageSvg($layout, $page, $context['grid']['metersPerMm'], $iItemOrder, $context['package'], $context['course'], null));
+  $svg->draw(mapExportPageSvg($layout, $page, $context['grid']['metersPerMm'], $iItemOrder, $context['package'], $context['course'], null, '',
+                              !is_null($osm) && $osm->used));
   if (file_put_contents($file . '.tmp', serialize($pdfPage)) === false || !rename($file . '.tmp', $file))
   {
     trigger_error('Kunde inte spara sidan.', E_USER_ERROR);
@@ -1530,6 +2376,283 @@ function mapExportBuildPdf($iItemOrder)
   flock($lock, LOCK_UN);
   fclose($lock);
   return $pdf;
+}
+
+// ##########################################################
+// # When the maps are drawn: the areas of the administrator  #
+// ##########################################################
+
+// An area of a map (layer) with the year it is drawn (MAP_AREAS, the polygon as JSON [[lng, lat], ...]). The areas
+// may overlap, the newest year counts where they do.
+
+// Is there the table MAP_AREAS (a database where the last part of sportclub_patch_2.8.sql isn't run has not)
+function mapExportHasAreasTable()
+{
+  static $has = null;
+  if (is_null($has))
+  {
+    $result = \db\mysql_query("SHOW TABLES LIKE 'MAP_AREAS'");
+    $has = $result !== false && \db\mysql_num_rows($result) > 0;
+  }
+  return $has;
+}
+
+// The areas, of one layer or of all, the newest first
+function mapExportLoadAreas($iLayerId = null)
+{
+  $areas = array();
+  if (!mapExportHasAreasTable())
+  {
+    return $areas;
+  }
+  $result = sqlQueryOrError("SELECT AREA_ID, LAYER_ID, NAME, MAP_YEAR, POLYGON FROM MAP_AREAS" .
+                            (is_null($iLayerId) ? "" : " WHERE LAYER_ID = '" . \db\mysql_real_escape_string($iLayerId) . "'") .
+                            " ORDER BY MAP_YEAR DESC, AREA_ID DESC");
+  while ($row = \db\mysql_fetch_assoc($result))
+  {
+    $polygon = json_decode($row['POLYGON'], true);
+    $areas[] = array(
+      'areaId' => intval($row['AREA_ID']),
+      'layerId' => $row['LAYER_ID'],
+      'name' => is_null($row['NAME']) ? '' : $row['NAME'],
+      'year' => intval($row['MAP_YEAR']),
+      'polygon' => is_array($polygon) ? $polygon : array()
+    );
+  }
+  \db\mysql_free_result($result);
+  return $areas;
+}
+
+// The areas of the layer in mercator for the calculations, the newest first: array('year', 'ring' (x0, y0, x1, y1,
+// ...), 'box' (left, bottom, right, top)). Read once per request.
+function mapExportAreaShapes($iLayerId)
+{
+  static $shapes = array();
+  if (!isset($shapes[$iLayerId]))
+  {
+    $shapes[$iLayerId] = array();
+    foreach (mapExportLoadAreas($iLayerId) as $area)
+    {
+      $ring = array();
+      foreach ($area['polygon'] as $point)
+      {
+        if (is_array($point) && count($point) >= 2)
+        {
+          $ring[] = mapExportMercatorX(floatval($point[0]));
+          $ring[] = mapExportMercatorY(floatval($point[1]));
+        }
+      }
+      if (count($ring) < 6)
+      {
+        continue;
+      }
+      $xs = array();
+      $ys = array();
+      for ($i = 0; $i < count($ring); $i += 2)
+      {
+        $xs[] = $ring[$i];
+        $ys[] = $ring[$i + 1];
+      }
+      $shapes[$iLayerId][] = array('year' => $area['year'], 'ring' => $ring, 'box' => array(min($xs), min($ys), max($xs), max($ys)));
+    }
+  }
+  return $shapes[$iLayerId];
+}
+
+// Is the point (mercator) inside the area (even-odd)
+function mapExportInShape($iShape, $iX, $iY)
+{
+  $box = $iShape['box'];
+  if ($iX < $box[0] || $iX > $box[2] || $iY < $box[1] || $iY > $box[3])
+  {
+    return false;
+  }
+  $ring = $iShape['ring'];
+  $count = count($ring);
+  $inside = false;
+  for ($i = 0, $j = $count - 2; $i < $count; $j = $i, $i += 2)
+  {
+    $xi = $ring[$i];
+    $yi = $ring[$i + 1];
+    $xj = $ring[$j];
+    $yj = $ring[$j + 1];
+    if ((($yi > $iY) != ($yj > $iY)) && ($iX < ($xj - $xi) * ($iY - $yi) / ($yj - $yi) + $xi))
+    {
+      $inside = !$inside;
+    }
+  }
+  return $inside;
+}
+
+// The years of the maps seen in the rectangle (mercator, top > bottom), sorted: at 24 x 24 points the newest area
+// there, and the corners of the smaller areas (between the points) that no newer area covers
+function mapExportRectYears($iShapes, $iLeft, $iTop, $iRight, $iBottom)
+{
+  $shapes = array_values(array_filter($iShapes, function ($iShape) use ($iLeft, $iTop, $iRight, $iBottom) {
+    return $iShape['box'][0] <= $iRight && $iShape['box'][2] >= $iLeft && $iShape['box'][1] <= $iTop && $iShape['box'][3] >= $iBottom;
+  }));
+  $years = array();
+  if (count($shapes) == 0)
+  {
+    return array();
+  }
+  $steps = 24;
+  for ($row = 0; $row < $steps; $row++)
+  {
+    $y = $iTop - ($row + 0.5) * ($iTop - $iBottom) / $steps;
+    for ($col = 0; $col < $steps; $col++)
+    {
+      $x = $iLeft + ($col + 0.5) * ($iRight - $iLeft) / $steps;
+      foreach ($shapes as $shape)
+      {
+        if (mapExportInShape($shape, $x, $y))
+        {
+          $years[$shape['year']] = true;
+          break;
+        }
+      }
+    }
+  }
+  foreach ($shapes as $index => $shape)
+  {
+    if (isset($years[$shape['year']]))
+    {
+      continue;
+    }
+    for ($i = 0; $i < count($shape['ring']); $i += 2)
+    {
+      $x = $shape['ring'][$i];
+      $y = $shape['ring'][$i + 1];
+      if ($x < $iLeft || $x > $iRight || $y < $iBottom || $y > $iTop)
+      {
+        continue;
+      }
+      $covered = false;
+      for ($newer = 0; $newer < $index && !$covered; $newer++)
+      {
+        $covered = $shapes[$newer]['year'] > $shape['year'] && mapExportInShape($shapes[$newer], $x, $y);
+      }
+      if (!$covered)
+      {
+        $years[$shape['year']] = true;
+        break;
+      }
+    }
+  }
+  $years = array_keys($years);
+  sort($years);
+  return $years;
+}
+
+// The first and the last year of the maps in the rectangle, null when no area is there
+function mapExportRectYearRange($iShapes, $iLeft, $iTop, $iRight, $iBottom)
+{
+  $years = mapExportRectYears($iShapes, $iLeft, $iTop, $iRight, $iBottom);
+  return count($years) == 0 ? null : array($years[0], $years[count($years) - 1]);
+}
+
+// How much of the area of the maps of the layer (0-100) is drawn after the break year, where the areas overlap the
+// newest counts: the newest area at 150 x 150 points over all areas. Null when the layer has no areas.
+function mapExportNewerPercent($iLayerId, $iBreakYear)
+{
+  $shapes = mapExportAreaShapes($iLayerId);
+  if (count($shapes) == 0)
+  {
+    return null;
+  }
+  $boxes = array_column($shapes, 'box');
+  return mapExportRectNewerPercent($shapes, min(array_column($boxes, 0)), max(array_column($boxes, 3)),
+                                   max(array_column($boxes, 2)), min(array_column($boxes, 1)), $iBreakYear, 150);
+}
+
+// How much of the rectangle (mercator, top > bottom) is drawn after the break year (0-100): the newest area at
+// $iSteps x $iSteps points. $iOfAll: of the whole rectangle (0 when no point hits an area), else only of the points in
+// an area (null when no point hits one).
+function mapExportRectNewerPercent($iShapes, $iLeft, $iTop, $iRight, $iBottom, $iBreakYear, $iSteps, $iOfAll = false)
+{
+  $shapes = array_values(array_filter($iShapes, function ($iShape) use ($iLeft, $iTop, $iRight, $iBottom) {
+    return $iShape['box'][0] <= $iRight && $iShape['box'][2] >= $iLeft && $iShape['box'][1] <= $iTop && $iShape['box'][3] >= $iBottom;
+  }));
+  $covered = 0;
+  $newer = 0;
+  for ($row = 0; $row < $iSteps && count($shapes) > 0; $row++)
+  {
+    $y = $iTop - ($row + 0.5) * ($iTop - $iBottom) / $iSteps;
+    // Only the areas on the row
+    $rowShapes = array_filter($shapes, function ($iShape) use ($y) {
+      return $iShape['box'][1] <= $y && $iShape['box'][3] >= $y;
+    });
+    for ($col = 0; $col < $iSteps; $col++)
+    {
+      $x = $iLeft + ($col + 0.5) * ($iRight - $iLeft) / $iSteps;
+      foreach ($rowShapes as $shape)
+      {
+        if (mapExportInShape($shape, $x, $y))
+        {
+          $covered++;
+          if ($shape['year'] > $iBreakYear)
+          {
+            $newer++;
+          }
+          break;
+        }
+      }
+    }
+  }
+  if ($iOfAll)
+  {
+    return round(100 * $newer / ($iSteps * $iSteps), 1);
+  }
+  return $covered == 0 ? null : round(100 * $newer / $covered, 1);
+}
+
+// The first and the last year of all areas of the layer, null when it has none
+function mapExportLayerYears($iLayerId)
+{
+  $years = array_column(mapExportAreaShapes($iLayerId), 'year');
+  return count($years) == 0 ? null : array(min($years), max($years));
+}
+
+// The years of the maps under the courses of the package, null when no area is there
+function mapExportPackageYears($iPackage)
+{
+  $shapes = mapExportAreaShapes($iPackage['layerId']);
+  $years = array();
+  foreach ($iPackage['courses'] as $course)
+  {
+    if (!is_null($course['extent']))
+    {
+      $e = $course['extent'];
+      $years = array_merge($years, mapExportRectYears($shapes, mapExportMercatorX($e['xmin']), mapExportMercatorY($e['ymax']),
+                                                      mapExportMercatorX($e['xmax']), mapExportMercatorY($e['ymin'])));
+    }
+  }
+  return count($years) == 0 ? null : array(min($years), max($years));
+}
+
+// The polygon of an area from the input (array of [lng, lat], 3-2000 points), null when it is wrong
+function mapExportValidPolygon($iPolygon)
+{
+  if (!is_array($iPolygon) || count($iPolygon) < 3 || count($iPolygon) > 2000)
+  {
+    return null;
+  }
+  $polygon = array();
+  foreach ($iPolygon as $point)
+  {
+    if (!is_array($point) || count($point) < 2 || !is_numeric($point[0]) || !is_numeric($point[1]) ||
+        abs(floatval($point[0])) > 180 || abs(floatval($point[1])) > 85)
+    {
+      return null;
+    }
+    $polygon[] = array(round(floatval($point[0]), 7), round(floatval($point[1]), 7));
+  }
+  // Without the closing point (the same as the first)
+  if (count($polygon) > 3 && $polygon[0] === $polygon[count($polygon) - 1])
+  {
+    array_pop($polygon);
+  }
+  return $polygon;
 }
 
 // ##########################################################
@@ -1719,6 +2842,44 @@ function mapExportIsBought($iPackageId, $iCourseId)
 }
 
 // Paid, free, or taken by an administrator (no payment)
+// Has MAP_ORDERS the column OAUTH_ID (a database where the last part of sportclub_patch_2.8.sql isn't run has not)
+function mapExportHasOAuthColumn()
+{
+  static $has = null;
+  if (is_null($has))
+  {
+    $result = \db\mysql_query("SHOW COLUMNS FROM MAP_ORDERS LIKE 'OAUTH_ID'");
+    $has = $result !== false && \db\mysql_num_rows($result) > 0;
+  }
+  return $has;
+}
+
+// The SQL condition (on the alias o for MAP_ORDERS) for the maps of the person who is logged in, bought with any of
+// the logins of the person: the user (Eventor) and every Google/Facebook account linked to the user, or the
+// Google/Facebook account without a user. "1 = 0" when nobody is logged in.
+function mapExportMyOrdersWhere($iUserId, $iOAuthId)
+{
+  $userId = intval($iUserId);
+  $oauthId = intval($iOAuthId);
+  $parts = array();
+  if ($userId > 0)
+  {
+    $parts[] = 'o.USER_ID = ' . $userId;
+  }
+  if (mapExportHasOAuthColumn())
+  {
+    if ($userId > 0)
+    {
+      $parts[] = 'o.OAUTH_ID IN (SELECT a.oauth_id FROM user_oauth a WHERE a.user_id = ' . $userId . ')';
+    }
+    if ($oauthId > 0)
+    {
+      $parts[] = 'o.OAUTH_ID = ' . $oauthId;
+    }
+  }
+  return count($parts) == 0 ? '1 = 0' : '(' . implode(' OR ', $parts) . ')';
+}
+
 function mapExportCanDownload($iOrder)
 {
   return in_array($iOrder['status'], array('PAID', 'FREE', 'ADMIN'), true);

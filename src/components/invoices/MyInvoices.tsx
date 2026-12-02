@@ -4,6 +4,7 @@ import {
   Card,
   Collapse,
   Empty,
+  Grid,
   message,
   Space,
   Spin,
@@ -13,12 +14,13 @@ import {
   Tooltip,
   Typography
 } from 'antd';
+import { CheckCircleOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { observer } from 'mobx-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { styled } from 'styled-components';
-import { IInvoice, IMyInvoicesResponse } from '../../models/invoiceModel';
+import { IInvoice, IMarkHandledResponse, IMyInvoicesResponse } from '../../models/invoiceModel';
 import { PostJsonData } from '../../utils/api';
 import { useMobxStore } from '../../utils/mobxStore';
 import { IPdfSettings } from '../../utils/pdf';
@@ -28,7 +30,16 @@ import { SpinnerDiv } from '../styled/styled';
 import InvoiceRowsTable from './InvoiceRowsTable';
 import PaymentQrCode from './PaymentQrCode';
 import { paymentMessage, paymentQrs } from './paymentQr';
-import { errorText, formatMoney, invoiceLeft, InvoiceStatusTag, isClosed, isPartlyPaid } from './invoiceHelper';
+import {
+  errorText,
+  formatMoney,
+  invoiceLeft,
+  InvoiceStatusTag,
+  isClosed,
+  isMemberHandled,
+  isPartlyPaid
+} from './invoiceHelper';
+import MarkHandledModal from './MarkHandledModal';
 import SwishPaymentModal from './SwishPaymentModal';
 
 const CardList = styled.div`
@@ -37,11 +48,12 @@ const CardList = styled.div`
   gap: 12px;
 `;
 
-const CardRow = styled.div`
+const CardRow = styled.div<{ $wrap?: boolean }>`
   display: flex;
+  flex-wrap: ${({ $wrap }) => ($wrap ? 'wrap' : 'nowrap')};
   justify-content: space-between;
   align-items: baseline;
-  gap: 8px;
+  gap: 4px 8px;
   margin-top: 4px;
 `;
 
@@ -70,7 +82,13 @@ const MyInvoices = observer(() => {
   const [loadError, setLoadError] = useState<string>();
   const [payInvoice, setPayInvoice] = useState<IInvoice>();
   const [pdfInvoiceId, setPdfInvoiceId] = useState<number>();
+  const [markInvoice, setMarkInvoice] = useState<IInvoice>();
   const isMobile = useIsMobile();
+  // Below 1200 pixels the invoice number is in the title column and the invoice date isn't shown, so the QR code fits
+  const screens = Grid.useBreakpoint();
+  const wide = !!screens.xl;
+  // The table needs a laptop, a tablet gets the cards as a phone (screens is empty before the first measure)
+  const cards = isMobile || (Object.keys(screens).length > 0 && !screens.lg);
 
   const load = useCallback(() => {
     if (!invoicesUrl || !sessionModel.loggedIn) {
@@ -194,15 +212,20 @@ const MyInvoices = observer(() => {
   if (!sessionModel.loggedIn) return <Alert showIcon type="info" title={t('invoices.RequireLogin')} />;
 
   const columns: TableProps<IInvoice>['columns'] = [
-    { title: t('invoices.InvoiceNumber'), dataIndex: 'invoiceId', key: 'invoiceId' },
+    ...(wide ? [{ title: t('invoices.InvoiceNumber'), dataIndex: 'invoiceId', key: 'invoiceId' }] : []),
     {
       title: t('invoices.Title'),
       key: 'title',
+      // Not a word broken in the middle when the screen is narrow
+      onCell: () => ({ style: { minWidth: 180 } }),
       render: (_, invoice) => (
         <>
           <Typography.Text strong>{invoice.title}</Typography.Text>
           <br />
-          <Typography.Text type="secondary">{invoice.message}</Typography.Text>
+          <Typography.Text type="secondary">
+            {wide ? '' : `#${invoice.invoiceId} · `}
+            {invoice.message}
+          </Typography.Text>
         </>
       )
     },
@@ -210,6 +233,7 @@ const MyInvoices = observer(() => {
     {
       title: t('invoices.Recipient'),
       key: 'recipient',
+      onCell: () => ({ style: { minWidth: 120 } }),
       render: (_, invoice) => (
         <>
           {invoice.recipientName}
@@ -221,11 +245,18 @@ const MyInvoices = observer(() => {
         </>
       )
     },
-    { title: t('invoices.InvoiceDate'), dataIndex: 'invoiceDate', key: 'invoiceDate', responsive: ['md'] },
+    {
+      title: t('invoices.InvoiceDate'),
+      dataIndex: 'invoiceDate',
+      key: 'invoiceDate',
+      className: 'table-cell-nowrap',
+      responsive: ['xl']
+    },
     {
       title: t('invoices.DueDate'),
       dataIndex: 'dueDate',
       key: 'dueDate',
+      className: 'table-cell-nowrap',
       render: (dueDate: string, invoice) =>
         invoice.isOverdue ? <Typography.Text type="danger">{dueDate}</Typography.Text> : dueDate
     },
@@ -233,30 +264,38 @@ const MyInvoices = observer(() => {
       title: t('invoices.Total'),
       key: 'total',
       align: 'right',
+      className: 'table-cell-nowrap',
       render: (_, invoice) => formatMoney(invoice.total)
     },
-    {
-      title: t('invoices.PaidAmount'),
-      key: 'paidAmount',
-      align: 'right',
-      responsive: ['sm'],
-      render: (_, invoice) =>
-        invoice.paidAmount > 0 ? (
-          <>
-            {formatMoney(invoice.paidAmount)}
-            {invoice.paidDate ? (
-              <>
-                <br />
-                <Typography.Text type="secondary">{invoice.paidDate.substring(0, 10)}</Typography.Text>
-              </>
-            ) : null}
-          </>
-        ) : null
-    },
+    // Only when something is paid
+    ...(data?.invoices.some(invoice => invoice.paidAmount > 0)
+      ? [
+          {
+            title: t('invoices.PaidAmount'),
+            key: 'paidAmount',
+            align: 'right' as const,
+            className: 'table-cell-nowrap',
+            responsive: ['sm' as const],
+            render: (_: unknown, invoice: IInvoice) =>
+              invoice.paidAmount > 0 ? (
+                <>
+                  {formatMoney(invoice.paidAmount)}
+                  {invoice.paidDate ? (
+                    <>
+                      <br />
+                      <Typography.Text type="secondary">{invoice.paidDate.substring(0, 10)}</Typography.Text>
+                    </>
+                  ) : null}
+                </>
+              ) : null
+          }
+        ]
+      : []),
     {
       title: t('invoices.Left'),
       key: 'left',
       align: 'right',
+      className: 'table-cell-nowrap',
       render: (_, invoice) =>
         invoiceLeft(invoice) > 0 ? (
           <Typography.Text strong type={isPartlyPaid(invoice) || invoice.isOverdue ? 'danger' : undefined}>
@@ -267,7 +306,13 @@ const MyInvoices = observer(() => {
     {
       title: t('invoices.Status'),
       key: 'status',
-      render: (_, invoice) => <InvoiceStatusTag invoice={invoice} t={t} />
+      // The mark as handled is changed where it is shown
+      render: (_, invoice) => (
+        <>
+          <InvoiceStatusTag invoice={invoice} t={t} />
+          {markHandledLink(invoice)}
+        </>
+      )
     },
     {
       key: 'actions',
@@ -292,15 +337,53 @@ const MyInvoices = observer(() => {
       : [])
   ];
 
-  // Disabled with the reason when Swish isn't turned on
+  // Only when Swish is turned on, otherwise the alert at the top tells it (and to pay with the QR code)
   const payButton = (invoice: IInvoice, block = false) =>
+    invoiceLeft(invoice) >= 1 && data?.swishEnabled ? (
+      <Button type="primary" block={block} onClick={() => setPayInvoice(invoice)}>
+        {t('invoices.Pay')}
+      </Button>
+    ) : null;
+
+  // Paid in the bank or a payment registered there, the economy responsible sees it
+  const markHandledButton = (invoice: IInvoice, block = false) =>
     invoiceLeft(invoice) >= 1 ? (
-      <Tooltip title={data?.swishEnabled ? undefined : t('invoices.SwishOff')}>
-        <Button type="primary" block={block} disabled={!data?.swishEnabled} onClick={() => setPayInvoice(invoice)}>
-          {t('invoices.Pay')}
+      <Tooltip title={isMemberHandled(invoice) ? undefined : t('invoices.MarkHandledTooltip')}>
+        <Button block={block} icon={<CheckCircleOutlined />} onClick={() => setMarkInvoice(invoice)}>
+          {isMemberHandled(invoice) ? t('invoices.MarkHandledEdit') : t('invoices.MarkHandled')}
         </Button>
       </Tooltip>
     ) : null;
+
+  // In the table a small link under the status, not another button in the row
+  const markHandledLink = (invoice: IInvoice) =>
+    invoiceLeft(invoice) >= 1 ? (
+      <div>
+        <Tooltip title={isMemberHandled(invoice) ? undefined : t('invoices.MarkHandledTooltip')}>
+          <Button
+            icon={<CheckCircleOutlined />}
+            size="small"
+            style={{ paddingInline: 0 }}
+            type="link"
+            onClick={() => setMarkInvoice(invoice)}
+          >
+            {isMemberHandled(invoice) ? t('invoices.MarkHandledEdit') : t('invoices.MarkHandled')}
+          </Button>
+        </Tooltip>
+      </div>
+    ) : null;
+
+  const onMarkHandled = (response: IMarkHandledResponse) => {
+    const changed = response.invoices[0];
+    if (changed) {
+      setData(d =>
+        d ? { ...d, invoices: d.invoices.map(i => (i.invoiceId === changed.invoiceId ? changed : i)) } : d
+      );
+      message.success(isMemberHandled(changed) ? t('invoices.MarkHandledSaved') : t('invoices.MarkHandledRemoved'));
+    }
+    sessionModel.setInvoiceCounts(response.unpaidInvoices, response.overdueInvoices, response.nextInvoiceDueDate);
+    setMarkInvoice(undefined);
+  };
 
   // The invoice of the event fees as PDF
   const pdfButton = (invoice: IInvoice) =>
@@ -328,8 +411,8 @@ const MyInvoices = observer(() => {
             </Typography.Text>
           </CardRow>
           {invoice.message ? <Typography.Text type="secondary">{invoice.message}</Typography.Text> : null}
-          <CardRow>
-            <span>
+          <CardRow $wrap>
+            <span style={{ whiteSpace: 'nowrap' }}>
               {invoice.recipientName}
               {invoice.familyId ? (
                 <Tag color="purple" style={{ marginLeft: 6 }}>
@@ -337,7 +420,10 @@ const MyInvoices = observer(() => {
                 </Tag>
               ) : null}
             </span>
-            <InvoiceStatusTag invoice={invoice} t={t} />
+            {/* The tags together, on the next row when they don't fit beside the name */}
+            <span>
+              <InvoiceStatusTag invoice={invoice} t={t} />
+            </span>
           </CardRow>
           <CardRow>
             <Typography.Text type={invoice.isOverdue ? 'danger' : 'secondary'}>
@@ -353,10 +439,18 @@ const MyInvoices = observer(() => {
           </CardRow>
           {invoiceLeft(invoice) >= 1 || invoice.batchType === 'EVENT_FEES' ? (
             <ButtonRow>
-              {invoiceLeft(invoice) >= 1 ? <div style={{ flex: 1 }}>{payButton(invoice, true)}</div> : null}
+              {/* With Swish the pay button is the big one and the mark is in a row of its own */}
+              {invoiceLeft(invoice) >= 1 ? (
+                <div style={{ flex: 1 }}>
+                  {data?.swishEnabled ? payButton(invoice, true) : markHandledButton(invoice, true)}
+                </div>
+              ) : null}
               {collapsedQrButton(invoice)}
               {pdfButton(invoice)}
             </ButtonRow>
+          ) : null}
+          {invoiceLeft(invoice) >= 1 && data?.swishEnabled ? (
+            <ButtonRow>{markHandledButton(invoice, true)}</ButtonRow>
           ) : null}
           {!qrCollapsed && invoiceQrs(invoice).length > 0 ? (
             <QrRow>
@@ -398,7 +492,7 @@ const MyInvoices = observer(() => {
         <SpinnerDiv>
           <Spin size="large" />
         </SpinnerDiv>
-      ) : data && data.invoices.length > 0 && isMobile ? (
+      ) : data && data.invoices.length > 0 && cards ? (
         invoiceCards(data.invoices)
       ) : data && data.invoices.length > 0 ? (
         <Table<IInvoice>
@@ -416,6 +510,14 @@ const MyInvoices = observer(() => {
         />
       ) : !loadError ? (
         <Empty description={t('invoices.NoInvoices')} />
+      ) : null}
+      {markInvoice && invoicesUrl ? (
+        <MarkHandledModal
+          invoice={markInvoice}
+          url={invoicesUrl}
+          onDone={onMarkHandled}
+          onCancel={() => setMarkInvoice(undefined)}
+        />
       ) : null}
       {payInvoice && invoicesUrl ? (
         <SwishPaymentModal

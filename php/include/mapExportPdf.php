@@ -20,6 +20,8 @@
 //#  - mapExportWritePdf  writes the pages to a file, the    #
 //#                       images are copied from files so    #
 //#                       a large map never is in memory     #
+//#  - tiling patterns for the vector maps (the area         #
+//#    structures, e.g. the dots of rough open land)         #
 //# The text is Helvetica (one of the standard fonts of PDF, #
 //# nothing is embedded) in Windows-1252, å ä ö work.        #
 //# -------------------------------------------------------- #
@@ -28,6 +30,8 @@
 //# Date        By      Description                          #
 //# ----------  ------  ------------------------------------ #
 //# 2026-11-29  PatSjo  Initial version                      #
+//# 2026-11-30  PatSjo  Tiling patterns (vector maps)        #
+//# 2026-12-02  PatSjo  Colour key masks (OpenStreetMap)     #
 //############################################################
 
 // Frees a GD image, only needed before PHP 8 (imagedestroy is deprecated in PHP 8.5)
@@ -137,6 +141,40 @@ function mapExportNumber($iValue)
   return $text === '-0' || $text === '' ? '0' : $text;
 }
 
+// A number with 10 significant digits (e.g. the scale of a matrix, where 4 decimals are too few)
+function mapExportPreciseNumber($iValue)
+{
+  if ($iValue == 0)
+  {
+    return '0';
+  }
+  $decimals = max(0, min(14, 9 - intval(floor(log10(abs($iValue))))));
+  $text = rtrim(rtrim(number_format($iValue, $decimals, '.', ''), '0'), '.');
+  return $text === '-0' || $text === '' ? '0' : $text;
+}
+
+// Two matrices (a b c d e f) after each other: first $iFirst, then $iThen
+function mapExportMatrixMultiply($iFirst, $iThen)
+{
+  list($a1, $b1, $c1, $d1, $e1, $f1) = $iFirst;
+  list($a2, $b2, $c2, $d2, $e2, $f2) = $iThen;
+  return array($a1 * $a2 + $b1 * $c2, $a1 * $b2 + $b1 * $d2, $c1 * $a2 + $d1 * $c2, $c1 * $b2 + $d1 * $d2,
+               $e1 * $a2 + $f1 * $c2 + $e2, $e1 * $b2 + $f1 * $d2 + $f2);
+}
+
+// The colour key mask of an RGB image (the pixels of exactly the colour 0xRRGGBB aren't painted), '' for null
+function mapExportColorKeyMask($iColorKey)
+{
+  if (is_null($iColorKey))
+  {
+    return '';
+  }
+  $r = ($iColorKey >> 16) & 0xFF;
+  $g = ($iColorKey >> 8) & 0xFF;
+  $b = $iColorKey & 0xFF;
+  return sprintf(' /Mask [%d %d %d %d %d %d]', $r, $r, $g, $g, $b, $b);
+}
+
 // The content of one page. The coordinates of the content are in mm with y down (as SVG), the page sets it up.
 class MapExportPdfPage
 {
@@ -149,6 +187,8 @@ class MapExportPdfPage
   public $extGStates = array();
   // name => base font
   public $fonts = array();
+  // name => array('key' => the id of the pattern, 'dict' => '/BBox ...', 'content' => the operators of one cell)
+  public $patterns = array();
   // Temporary files of the images, deleted when the PDF is written
   public $tempFiles = array();
   private $tempDir;
@@ -166,6 +206,12 @@ class MapExportPdfPage
   public function add($iOperators)
   {
     $this->content .= $iOperators;
+  }
+
+  // Puts operators in at a place of the content (strlen of the content then), e.g. under what is drawn after it
+  public function insert($iAt, $iOperators)
+  {
+    $this->content = substr($this->content, 0, $iAt) . $iOperators . substr($this->content, $iAt);
   }
 
   // Helvetica, bold and/or italic (oblique, the same widths)
@@ -199,6 +245,27 @@ class MapExportPdfPage
       $name = 'GS' . (count($this->extGStates) + 1);
       $this->extGStates[$name] = $dict;
     }
+    return $name;
+  }
+
+  // A tiling pattern (coloured) of one cell of $iWidth x $iHeight in pattern space, $iMatrix maps pattern space to the
+  // default space of the page (points, y up). The same key gives the same pattern. Returns its name.
+  public function pattern($iKey, $iWidth, $iHeight, $iMatrix, $iOperators)
+  {
+    foreach ($this->patterns as $name => $pattern)
+    {
+      if ($pattern['key'] === $iKey)
+      {
+        return $name;
+      }
+    }
+    $name = 'P' . (count($this->patterns) + 1);
+    $this->patterns[$name] = array(
+      'key' => $iKey,
+      'dict' => sprintf('/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 %1$s %2$s] /XStep %1$s /YStep %2$s /Matrix [%3$s]',
+                        mapExportPreciseNumber($iWidth), mapExportPreciseNumber($iHeight), implode(' ', array_map('mapExportPreciseNumber', $iMatrix))),
+      'content' => $iOperators
+    );
     return $name;
   }
 
@@ -266,8 +333,8 @@ class MapExportPdfPage
     $this->strip['height'] += $info['height'];
   }
 
-  // The image of the strips, returns its name
-  public function endStripImage()
+  // The image of the strips, returns its name. The colour $iColorKey (0xRRGGBB, null = none) is transparent.
+  public function endStripImage($iColorKey = null)
   {
     fwrite($this->strip['handle'], deflate_add($this->strip['deflate'], '', ZLIB_FINISH));
     fclose($this->strip['handle']);
@@ -275,7 +342,7 @@ class MapExportPdfPage
     $this->images[$name] = array(
       'dict' => sprintf('/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode ' .
                         '/DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns %d >>',
-                        $this->strip['width'], $this->strip['height'], $this->strip['width']),
+                        $this->strip['width'], $this->strip['height'], $this->strip['width']) . mapExportColorKeyMask($iColorKey),
       'file' => $this->strip['file'],
       'smask' => null
     );
@@ -284,20 +351,22 @@ class MapExportPdfPage
     return $name;
   }
 
-  // A GD image (true colour, no alpha) as an image of the page, compressed as PNG (lossless)
-  public function addGdImage($iImage)
+  // A GD image (true colour, no alpha) as an image of the page, compressed as PNG (lossless). The colour $iColorKey
+  // (0xRRGGBB, null = none) is transparent.
+  public function addGdImage($iImage, $iColorKey = null)
   {
     ob_start();
     imagesavealpha($iImage, false);
     imageinterlace($iImage, false);
     imagepng($iImage, null, 6);
     $png = ob_get_clean();
-    return $this->addPngData($png, false);
+    return $this->addPngData($png, false, $iColorKey);
   }
 
   // A PNG as an image of the page. The data of a PNG with RGB or gray (no alpha, no palette) goes straight into
-  // the PDF, the others are decoded with GD. Returns the name of the image.
-  public function addPngData($iPng, $iKeepAlpha = true)
+  // the PDF, the others are decoded with GD. Returns the name of the image. $iColorKey (0xRRGGBB) is transparent in an
+  // RGB PNG.
+  public function addPngData($iPng, $iKeepAlpha = true, $iColorKey = null)
   {
     $info = mapExportPngInfo($iPng);
     if (!is_null($info) && $info['interlace'] == 0 && $info['bitDepth'] == 8 && ($info['colorType'] == 2 || $info['colorType'] == 0))
@@ -305,7 +374,8 @@ class MapExportPdfPage
       $colors = $info['colorType'] == 2 ? 3 : 1;
       $dict = sprintf('/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /%s /BitsPerComponent 8 ' .
                       '/Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors %d /BitsPerComponent 8 /Columns %d >>',
-                      $info['width'], $info['height'], $colors == 3 ? 'DeviceRGB' : 'DeviceGray', $colors, $info['width']);
+                      $info['width'], $info['height'], $colors == 3 ? 'DeviceRGB' : 'DeviceGray', $colors, $info['width']) .
+              ($colors == 3 ? mapExportColorKeyMask($iColorKey) : '');
       return $this->addImageObject($dict, $info['idat']);
     }
     $image = @imagecreatefromstring($iPng);
@@ -381,8 +451,14 @@ class MapExportPdfPage
   // Draws the image in the rectangle (mm)
   public function drawImage($iName, $iX, $iY, $iWidth, $iHeight)
   {
-    $this->add(sprintf("q %s 0 0 %s %s %s cm /%s Do Q\n",
-                       mapExportNumber($iWidth), mapExportNumber(-$iHeight), mapExportNumber($iX), mapExportNumber($iY + $iHeight), $iName));
+    $this->add($this->imageOperators($iName, $iX, $iY, $iWidth, $iHeight));
+  }
+
+  // The operators that draw the image in the rectangle (mm)
+  public function imageOperators($iName, $iX, $iY, $iWidth, $iHeight)
+  {
+    return sprintf("q %s 0 0 %s %s %s cm /%s Do Q\n",
+                   mapExportNumber($iWidth), mapExportNumber(-$iHeight), mapExportNumber($iX), mapExportNumber($iY + $iHeight), $iName);
   }
 
   public function deleteTempFiles()
@@ -519,6 +595,15 @@ function mapExportWritePdf($iFile, $iPages, $iTitle)
       fclose($source);
       $write("\nendstream\nendobj\n");
     }
+    $patternIds = array();
+    foreach ($page->patterns as $name => $pattern)
+    {
+      $patternIds[$name] = $nextId++;
+      $data = gzcompress($pattern['content'], 6);
+      $beginObject($patternIds[$name]);
+      $write('<< ' . $pattern['dict'] . ' /Resources << >> /Filter /FlateDecode /Length ' . strlen($data) . " >>\nstream\n" . $data .
+             "\nendstream\nendobj\n");
+    }
     $contentId = $nextId++;
     $content = gzcompress($page->content, 6);
     $beginObject($contentId);
@@ -538,6 +623,15 @@ function mapExportWritePdf($iFile, $iPages, $iTitle)
     {
       $resources .= ' /XObject <<';
       foreach ($imageIds as $name => $id)
+      {
+        $resources .= ' /' . $name . ' ' . $id . ' 0 R';
+      }
+      $resources .= ' >>';
+    }
+    if (count($patternIds) > 0)
+    {
+      $resources .= ' /Pattern <<';
+      foreach ($patternIds as $name => $id)
       {
         $resources .= ' /' . $name . ' ' . $id . ' 0 R';
       }

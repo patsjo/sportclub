@@ -2,6 +2,9 @@ import { DeleteOutlined, EditOutlined, HistoryOutlined, MailOutlined, PlusOutlin
 import {
   Alert,
   Button,
+  Card,
+  Checkbox,
+  Grid,
   Input,
   message,
   Modal,
@@ -18,6 +21,7 @@ import {
 import { observer } from 'mobx-react';
 import { Key, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { styled } from 'styled-components';
 import {
   IInvoice,
   IInvoiceBatch,
@@ -27,6 +31,7 @@ import {
 } from '../../models/invoiceModel';
 import { PostJsonData } from '../../utils/api';
 import { useMobxStore } from '../../utils/mobxStore';
+import { useIsMobile } from '../../utils/useIsMobile';
 import { SpinnerDiv } from '../styled/styled';
 import CreateInvoiceModal from './CreateInvoiceModal';
 import InvoiceHistoryModal from './InvoiceHistoryModal';
@@ -36,6 +41,7 @@ import {
   InvoiceFilterStatus,
   invoiceLeft,
   invoiceMatchesStatus,
+  isMemberHandled,
   InvoiceStatusTag,
   invoiceStatusOptions,
   isClosed,
@@ -44,7 +50,36 @@ import {
 import SetStatusModal, { ISetStatusValues } from './SetStatusModal';
 
 /** The unpaid invoices a reminder can be sent for, with at least one email address */
-const canRemind = (invoices: IInvoice[]) => invoices.filter(i => i.status === 'UNPAID' && i.reminderEmails > 0);
+// Not the invoices the member has marked as handled (paid or a payment registered in the bank)
+const canRemind = (invoices: IInvoice[]) =>
+  invoices.filter(i => i.status === 'UNPAID' && i.reminderEmails > 0 && !isMemberHandled(i));
+
+const CardList = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+`;
+
+const CardRow = styled.div<{ $wrap?: boolean }>`
+  display: flex;
+  flex-wrap: ${({ $wrap }) => ($wrap ? 'wrap' : 'nowrap')};
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 4px;
+`;
+
+const InvoiceList = styled.div`
+  margin-top: 8px;
+  border-top: 1px solid #f0f0f0;
+`;
+
+const InvoiceItem = styled.div`
+  display: flex;
+  flex-direction: column;
+  padding: 8px 0;
+  border-bottom: 1px solid #f0f0f0;
+`;
 
 interface IBatchRow extends IInvoiceBatch {
   /** The invoices that match the filter */
@@ -73,6 +108,10 @@ const InvoiceOverview = observer(() => {
   const [saving, setSaving] = useState(false);
   const [modal, modalContextHolder] = Modal.useModal();
   const canVerify = !!data?.canVerify;
+  const isMobile = useIsMobile();
+  // The tables need a laptop, a tablet gets the cards as a phone (screens is empty before the first measure)
+  const screens = Grid.useBreakpoint();
+  const cards = isMobile || (Object.keys(screens).length > 0 && !screens.lg);
 
   const load = useCallback(() => {
     if (!invoicesUrl) return;
@@ -286,21 +325,85 @@ const InvoiceOverview = observer(() => {
     );
   };
 
+  /** History, change status, remind and delete of one invoice, in the table and on the card */
+  const invoiceActions = (invoice: IInvoice) => (
+    <Space size={4}>
+      <Tooltip title={t('invoices.History')}>
+        <Button size="small" icon={<HistoryOutlined />} onClick={() => setHistoryInvoice(invoice)} />
+      </Tooltip>
+      {canVerify ? (
+        <>
+          <Tooltip title={t('invoices.ChangeStatus')}>
+            <Button size="small" icon={<EditOutlined />} onClick={() => setStatusInvoices([invoice])} />
+          </Tooltip>
+          {canRemind([invoice]).length > 0 ? (
+            <Tooltip title={t('invoices.SendReminder')}>
+              <Button size="small" icon={<MailOutlined />} onClick={() => confirmRemind([invoice])} />
+            </Tooltip>
+          ) : (
+            buttonSpacer
+          )}
+          <Popconfirm
+            title={t('invoices.DeleteInvoiceConfirm', {
+              name: invoice.recipientName,
+              interpolation: { escapeValue: false }
+            })}
+            disabled={hasPayments([invoice])}
+            onConfirm={() => onDeleteInvoices([invoice])}
+          >
+            <Tooltip title={hasPayments([invoice]) ? t('invoices.DeleteNotPossible') : t('invoices.DeleteInvoice')}>
+              <Button danger size="small" icon={<DeleteOutlined />} disabled={hasPayments([invoice])} />
+            </Tooltip>
+          </Popconfirm>
+        </>
+      ) : null}
+    </Space>
+  );
+
+  /** What is paid, with the date below */
+  const paidText = (invoice: IInvoice) =>
+    invoice.paidAmount > 0 ? (
+      <>
+        {formatMoney(invoice.paidAmount)}
+        {invoice.paidDate ? (
+          <>
+            <br />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {invoice.paidDate.substring(0, 10)}
+            </Typography.Text>
+          </>
+        ) : null}
+      </>
+    ) : null;
+
+  const reminderText = (invoice: IInvoice) =>
+    invoice.reminders > 0 ? `${invoice.reminders} (${invoice.lastReminderDate?.substring(0, 10)})` : null;
+
+  const leftText = (invoice: IInvoice) =>
+    invoiceLeft(invoice) > 0 ? (
+      <Typography.Text strong type={isPartlyPaid(invoice) ? 'warning' : undefined}>
+        {formatMoney(invoiceLeft(invoice))}
+      </Typography.Text>
+    ) : null;
+
+  const familyTag = (invoice: IInvoice) =>
+    invoice.familyId ? (
+      <Tag color="purple" style={{ marginLeft: 6 }}>
+        {t('invoices.Family')}
+      </Tag>
+    ) : null;
+
+  // Paid and reminders only when some invoice of the batch has it, the table fits a laptop
   const invoiceColumns = (batch: IBatchRow): TableProps<IInvoice>['columns'] => [
     { title: t('invoices.InvoiceNumber'), dataIndex: 'invoiceId', key: 'invoiceId', width: 90 },
     {
       title: t('invoices.Recipient'),
       key: 'recipient',
-      // Not a name on three lines on a phone, the table scrolls instead
-      onCell: () => ({ style: { minWidth: 150 } }),
+      onCell: () => ({ style: { minWidth: 200 } }),
       render: (_, invoice) => (
         <>
           {invoice.recipientName}
-          {invoice.familyId ? (
-            <Tag color="purple" style={{ marginLeft: 6 }}>
-              {t('invoices.Family')}
-            </Tag>
-          ) : null}
+          {familyTag(invoice)}
           <br />
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {invoice.message}
@@ -315,142 +418,236 @@ const InvoiceOverview = observer(() => {
       className: 'table-cell-nowrap',
       render: (_, i) => formatMoney(i.total)
     },
-    {
-      title: t('invoices.PaidAmount'),
-      key: 'paid',
-      align: 'right',
-      className: 'table-cell-nowrap',
-      render: (_, i) => (i.paidAmount > 0 ? formatMoney(i.paidAmount) : null)
-    },
-    {
-      title: t('invoices.PaidDate'),
-      key: 'paidDate',
-      className: 'table-cell-nowrap',
-      render: (_, i) => (i.paidAmount > 0 ? i.paidDate?.substring(0, 10) : null)
-    },
+    ...(batch.shownInvoices.some(i => i.paidAmount > 0)
+      ? [
+          {
+            title: t('invoices.PaidAmount'),
+            key: 'paid',
+            align: 'right' as const,
+            className: 'table-cell-nowrap',
+            render: (_: unknown, i: IInvoice) => paidText(i)
+          }
+        ]
+      : []),
     {
       title: t('invoices.Left'),
       key: 'left',
       align: 'right',
       className: 'table-cell-nowrap',
-      render: (_, i) =>
-        invoiceLeft(i) > 0 ? (
-          <Typography.Text strong type={isPartlyPaid(i) ? 'warning' : undefined}>
-            {formatMoney(invoiceLeft(i))}
-          </Typography.Text>
-        ) : null
+      render: (_, i) => leftText(i)
     },
     { title: t('invoices.Status'), key: 'status', render: (_, i) => <InvoiceStatusTag invoice={i} t={t} /> },
-    {
-      title: t('invoices.Reminders'),
-      key: 'reminders',
-      responsive: ['md'],
-      render: (_, i) => (i.reminders > 0 ? `${i.reminders} (${i.lastReminderDate?.substring(0, 10)})` : null)
-    },
+    ...(batch.shownInvoices.some(i => i.reminders > 0)
+      ? [
+          {
+            title: t('invoices.Reminders'),
+            key: 'reminders',
+            className: 'table-cell-nowrap',
+            render: (_: unknown, i: IInvoice) => reminderText(i)
+          }
+        ]
+      : []),
     {
       key: 'actions',
       title: selectedActions(batch),
-      render: (_, invoice) => (
-        <Space size={4}>
-          <Tooltip title={t('invoices.History')}>
-            <Button size="small" icon={<HistoryOutlined />} onClick={() => setHistoryInvoice(invoice)} />
-          </Tooltip>
-          {canVerify ? (
-            <>
-              <Tooltip title={t('invoices.ChangeStatus')}>
-                <Button size="small" icon={<EditOutlined />} onClick={() => setStatusInvoices([invoice])} />
-              </Tooltip>
-              {canRemind([invoice]).length > 0 ? (
-                <Tooltip title={t('invoices.SendReminder')}>
-                  <Button size="small" icon={<MailOutlined />} onClick={() => confirmRemind([invoice])} />
-                </Tooltip>
-              ) : (
-                buttonSpacer
-              )}
-              <Popconfirm
-                title={t('invoices.DeleteInvoiceConfirm', {
-                  name: invoice.recipientName,
-                  interpolation: { escapeValue: false }
-                })}
-                disabled={hasPayments([invoice])}
-                onConfirm={() => onDeleteInvoices([invoice])}
-              >
-                <Tooltip title={hasPayments([invoice]) ? t('invoices.DeleteNotPossible') : t('invoices.DeleteInvoice')}>
-                  <Button danger size="small" icon={<DeleteOutlined />} disabled={hasPayments([invoice])} />
-                </Tooltip>
-              </Popconfirm>
-            </>
-          ) : null}
-        </Space>
-      )
+      className: 'table-cell-nowrap',
+      render: (_, invoice) => invoiceActions(invoice)
     }
   ];
+
+  const batchSummary = (batch: IBatchRow) => {
+    const paid = batch.invoices.filter(i => i.status === 'PAID' || i.status === 'OVERPAID').length;
+    const overdue = batch.invoices.filter(i => i.isOverdue).length;
+    const partlyPaid = batch.invoices.filter(isPartlyPaid).length;
+    // Marked by the member as paid or registered in the bank, to check against the bank
+    const handled = batch.invoices.filter(isMemberHandled).length;
+    const active = batch.invoices.filter(i => !isClosed(i)).length;
+    return (
+      <>
+        <Tag color={paid === active ? 'green' : 'gold'}>{t('invoices.BatchSummary', { paid, count: active })}</Tag>
+        {partlyPaid > 0 ? <Tag color="orange">{t('invoices.BatchPartlyPaid', { count: partlyPaid })}</Tag> : null}
+        {overdue > 0 ? <Tag color="red">{t('invoices.BatchOverdue', { count: overdue })}</Tag> : null}
+        {handled > 0 ? <Tag color="cyan">{t('invoices.BatchHandled', { count: handled })}</Tag> : null}
+      </>
+    );
+  };
+
+  // What is left of the whole batch, also the rest of the partly paid invoices. Each part on one line.
+  const batchSum = (batch: IBatchRow) => (
+    <>
+      <span style={{ whiteSpace: 'nowrap' }}>
+        {t('invoices.BatchSumPaid', {
+          paid: formatMoney(batch.invoices.reduce((sum, i) => sum + i.paidAmount, 0)),
+          total: formatMoney(batch.invoices.filter(i => !isClosed(i)).reduce((sum, i) => sum + i.total, 0))
+        })}
+      </span>
+      <br />
+      <span style={{ whiteSpace: 'nowrap' }}>
+        {t('invoices.BatchSumLeft', { left: formatMoney(batch.invoices.reduce((sum, i) => sum + invoiceLeft(i), 0)) })}
+      </span>
+    </>
+  );
+
+  const batchTitle = (batch: IBatchRow) => (
+    <>
+      <Typography.Text strong>{batch.title}</Typography.Text>{' '}
+      <Tag color={batch.batchType === 'EVENT_FEES' ? 'cyan' : 'default'}>{t(`invoices.Type${batch.batchType}`)}</Tag>
+      <br />
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        {batch.periodFrom && batch.periodTo
+          ? `${t('invoices.Period', { from: batch.periodFrom, to: batch.periodTo })} · `
+          : ''}
+        {t('invoices.CreatedBy', {
+          date: batch.creDate.substring(0, 10),
+          name: batch.createdBy,
+          interpolation: { escapeValue: false }
+        })}
+      </Typography.Text>
+    </>
+  );
 
   const batchColumns: TableProps<IBatchRow>['columns'] = [
     {
       title: t('invoices.Title'),
       key: 'title',
-      // Not squeezed to a few letters on a phone, the table scrolls instead
-      onCell: () => ({ style: { minWidth: 220 } }),
-      render: (_, batch) => (
-        <>
-          <Typography.Text strong>{batch.title}</Typography.Text>{' '}
-          <Tag color={batch.batchType === 'EVENT_FEES' ? 'cyan' : 'default'}>
-            {t(`invoices.Type${batch.batchType}`)}
-          </Tag>
-          <br />
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {batch.periodFrom && batch.periodTo
-              ? `${t('invoices.Period', { from: batch.periodFrom, to: batch.periodTo })} · `
-              : ''}
-            {t('invoices.CreatedBy', {
-              date: batch.creDate.substring(0, 10),
-              name: batch.createdBy,
-              interpolation: { escapeValue: false }
-            })}
-          </Typography.Text>
-        </>
-      )
+      onCell: () => ({ style: { minWidth: 260 } }),
+      render: (_, batch) => batchTitle(batch)
     },
     {
       title: t('invoices.InvoiceDate'),
       dataIndex: 'invoiceDate',
       key: 'invoiceDate',
       className: 'table-cell-nowrap',
-      responsive: ['md']
+      responsive: ['xl']
     },
     { title: t('invoices.DueDate'), dataIndex: 'dueDate', key: 'dueDate', className: 'table-cell-nowrap' },
-    {
-      title: t('invoices.Status'),
-      key: 'summary',
-      render: (_, batch) => {
-        const paid = batch.invoices.filter(i => i.status === 'PAID' || i.status === 'OVERPAID').length;
-        const overdue = batch.invoices.filter(i => i.isOverdue).length;
-        const partlyPaid = batch.invoices.filter(isPartlyPaid).length;
-        const active = batch.invoices.filter(i => !isClosed(i)).length;
-        return (
-          <>
-            <Tag color={paid === active ? 'green' : 'gold'}>{t('invoices.BatchSummary', { paid, count: active })}</Tag>
-            {partlyPaid > 0 ? <Tag color="orange">{t('invoices.BatchPartlyPaid', { count: partlyPaid })}</Tag> : null}
-            {overdue > 0 ? <Tag color="red">{t('invoices.BatchOverdue', { count: overdue })}</Tag> : null}
-          </>
-        );
-      }
-    },
+    { title: t('invoices.Status'), key: 'summary', render: (_, batch) => batchSummary(batch) },
     {
       title: t('invoices.PaidAmount'),
       key: 'sum',
       align: 'right',
-      responsive: ['sm'],
-      render: (_, batch) =>
-        // What is left of the whole batch, also the rest of the partly paid invoices
-        t('invoices.BatchSum', {
-          paid: formatMoney(batch.invoices.reduce((sum, i) => sum + i.paidAmount, 0)),
-          total: formatMoney(batch.invoices.filter(i => !isClosed(i)).reduce((sum, i) => sum + i.total, 0)),
-          left: formatMoney(batch.invoices.reduce((sum, i) => sum + invoiceLeft(i), 0))
-        })
+      render: (_, batch) => batchSum(batch)
     }
   ];
+
+  const isExpanded = (batch: IBatchRow) => filterActive || expandedKeys.includes(batch.batchId);
+
+  const selectShown = (batch: IBatchRow, ids: number[]) => {
+    const shownIds = batch.shownInvoices.map(i => i.invoiceId);
+    setSelectedIds(old => [...old.filter(id => !shownIds.includes(id)), ...ids]);
+  };
+
+  /** Below a laptop: a card per batch, the invoices as a list with the same actions as the table */
+  const batchCards = () => (
+    <CardList>
+      {batches.map(batch => {
+        const shownIds = batch.shownInvoices.map(i => i.invoiceId);
+        const selectedShown = selectedIds.filter(id => shownIds.includes(id));
+        return (
+          <Card key={batch.batchId} size="small">
+            {batchTitle(batch)}
+            <CardRow>
+              <Typography.Text type="secondary">
+                {t('invoices.InvoiceDate')} {batch.invoiceDate}
+              </Typography.Text>
+              <Typography.Text type="secondary">
+                {t('invoices.DueDate')} {batch.dueDate}
+              </Typography.Text>
+            </CardRow>
+            <CardRow $wrap>
+              <span>{batchSummary(batch)}</span>
+              {/* Right also when it is on a row of its own */}
+              <span style={{ textAlign: 'right', marginLeft: 'auto' }}>{batchSum(batch)}</span>
+            </CardRow>
+            {filterActive ? null : (
+              <Button
+                block
+                size="small"
+                style={{ marginTop: 8 }}
+                onClick={() =>
+                  setExpandedKeys(keys =>
+                    keys.includes(batch.batchId) ? keys.filter(k => k !== batch.batchId) : [...keys, batch.batchId]
+                  )
+                }
+              >
+                {isExpanded(batch)
+                  ? t('invoices.HideInvoices')
+                  : t('invoices.ShowInvoices', { count: batch.shownInvoices.length })}
+              </Button>
+            )}
+            {isExpanded(batch) ? (
+              <InvoiceList>
+                {canVerify ? (
+                  <CardRow>
+                    <Checkbox
+                      checked={selectedShown.length > 0 && selectedShown.length === shownIds.length}
+                      indeterminate={selectedShown.length > 0 && selectedShown.length < shownIds.length}
+                      onChange={e => selectShown(batch, e.target.checked ? shownIds : [])}
+                    >
+                      {t('invoices.SelectAllShown')}
+                    </Checkbox>
+                    {selectedActions(batch)}
+                  </CardRow>
+                ) : null}
+                {batch.shownInvoices.map(invoice => (
+                  <InvoiceItem key={invoice.invoiceId}>
+                    <CardRow>
+                      <span>
+                        {canVerify ? (
+                          <Checkbox
+                            checked={selectedIds.includes(invoice.invoiceId)}
+                            style={{ marginRight: 8 }}
+                            onChange={e =>
+                              selectShown(
+                                batch,
+                                e.target.checked
+                                  ? [...selectedShown, invoice.invoiceId]
+                                  : selectedShown.filter(id => id !== invoice.invoiceId)
+                              )
+                            }
+                          />
+                        ) : null}
+                        <Typography.Text strong>{invoice.recipientName}</Typography.Text>
+                        {familyTag(invoice)}
+                      </span>
+                      <Typography.Text type="secondary" style={{ whiteSpace: 'nowrap' }}>
+                        #{invoice.invoiceId}
+                      </Typography.Text>
+                    </CardRow>
+                    <CardRow $wrap>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {invoice.message}
+                      </Typography.Text>
+                      <span style={{ marginLeft: 'auto' }}>{invoiceActions(invoice)}</span>
+                    </CardRow>
+                    <CardRow $wrap>
+                      <span>
+                        <InvoiceStatusTag invoice={invoice} t={t} />
+                      </span>
+                      <span style={{ whiteSpace: 'nowrap' }}>
+                        {invoiceLeft(invoice) > 0 ? leftText(invoice) : formatMoney(invoice.total)}
+                      </span>
+                    </CardRow>
+                    {invoice.paidAmount > 0 || invoice.reminders > 0 ? (
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {invoice.paidAmount > 0
+                          ? `${t('invoices.PaidAmount')} ${formatMoney(invoice.paidAmount)}${
+                              invoice.paidDate ? ` (${invoice.paidDate.substring(0, 10)})` : ''
+                            }`
+                          : ''}
+                        {invoice.paidAmount > 0 && invoice.reminders > 0 ? ' · ' : ''}
+                        {invoice.reminders > 0 ? `${t('invoices.Reminders')} ${reminderText(invoice)}` : ''}
+                      </Typography.Text>
+                    ) : null}
+                  </InvoiceItem>
+                ))}
+              </InvoiceList>
+            ) : null}
+          </Card>
+        );
+      })}
+    </CardList>
+  );
 
   if (!invoicesUrl) return <Alert showIcon type="info" title={t('invoices.NotConfigured')} />;
   if (!sessionModel.isAdmin && !sessionModel.isEconomy)
@@ -520,6 +717,8 @@ const InvoiceOverview = observer(() => {
         <SpinnerDiv>
           <Spin size="large" />
         </SpinnerDiv>
+      ) : cards ? (
+        batchCards()
       ) : (
         <Table<IBatchRow>
           rowKey="batchId"
@@ -545,13 +744,11 @@ const InvoiceOverview = observer(() => {
                   canVerify
                     ? {
                         selectedRowKeys: selectedIds.filter(id => batch.shownInvoices.some(i => i.invoiceId === id)),
-                        onChange: keys => {
-                          const shownIds = batch.shownInvoices.map(i => i.invoiceId);
-                          setSelectedIds(old => [
-                            ...old.filter(id => !shownIds.includes(id)),
-                            ...keys.map(key => Number(key))
-                          ]);
-                        }
+                        onChange: keys =>
+                          selectShown(
+                            batch,
+                            keys.map(key => Number(key))
+                          )
                       }
                     : undefined
                 }

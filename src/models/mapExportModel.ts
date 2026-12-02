@@ -29,6 +29,49 @@ export interface IMapPrice {
 
 export type IMapPrices = Record<MapQuality, Record<MapPaper, IMapPrice>>;
 
+/** The first and the last year the maps are drawn */
+export interface IMapYears {
+  from: number;
+  to: number;
+}
+
+/** The years of the areas of a map (layer) */
+export interface IMapLayerYears extends IMapYears {
+  layerId: string;
+  /** With a break year: how much of the area of the maps (0-100) is drawn after it, the newest where they overlap */
+  newerPercent?: number | null;
+}
+
+/**
+ * A page where less than newMinPercent of the whole page is drawn after the break year has these prices (what is sold
+ * follows the prices of the map)
+ */
+export interface IMapOldPrices {
+  breakYear: number;
+  prices: IMapPrices;
+  newMinPercent?: number;
+}
+
+/** A page is a newer map when at least this much (%) of the whole page is drawn after the break year */
+export const mapExportNewMinPercent = 25;
+
+/** An area of a map with the year it is drawn, the areas may overlap (the newest year counts) */
+export interface IMapArea {
+  areaId: number;
+  layerId: string;
+  name: string;
+  year: number;
+  /** [lng, lat] without the closing point */
+  polygon: [number, number][];
+}
+
+/** The club in the copyright ('' = the title on the server), the break year (null = one price) and the older prices */
+export interface IMapYearSettings {
+  clubName: string;
+  breakYear: number | null;
+  oldPrices: IMapPrices;
+}
+
 export interface ICourseControl {
   type: CourseControlType;
   code: string;
@@ -68,6 +111,8 @@ export interface IMapPackage {
   active: boolean;
   sortOrder: number;
   courses: IMapCourse[];
+  /** The years of the maps under the courses (CONFIG, null when no area is there) */
+  years?: IMapYears | null;
 }
 
 export interface IMapLayout {
@@ -106,6 +151,26 @@ export interface IMapExportConfigResponse {
   examples?: IMapQualityExample[];
   /** In the address of the examples, another when they are changed (the browser keeps them for a day) */
   exampleVersion?: string;
+  /** Where the vector maps are, for the size of a page (missing from an older server) */
+  vectors?: IMapVectorTiles[];
+  /** OpenStreetMap can fill where the orienteering map isn't drawn (missing from an older server) */
+  osm?: boolean;
+  /** The years the maps of each layer are drawn, the layers with areas */
+  mapYears?: IMapLayerYears[];
+  /** The prices of the older maps, null = one price for all */
+  oldPrices?: IMapOldPrices | null;
+}
+
+/**
+ * The vector tiles of a layer in the zoom level, used instead of the PNG tiles from minZoom: [x, y, kB, the covered
+ * cells 0-64 (8 x 8 cells, the PNG tiles 3 zoom levels down that the vector maps cover, they aren't in the PDF), the
+ * covered percent 0-100]
+ */
+export interface IMapVectorTiles {
+  layerId: string;
+  zoom: number;
+  minZoom: number;
+  tiles: [number, number, number, number, number][];
 }
 
 /** The same piece of the map (meters x meters) in each zoom level from minZoom to maxZoom, EXAMPLE on the server */
@@ -146,6 +211,8 @@ export interface IMapOrderItemRequest {
 export interface IMapOrderRequest {
   /** The same for all items */
   quality: MapQuality;
+  /** OpenStreetMap where the orienteering map isn't drawn, the same for all items */
+  osm?: boolean;
   items: IMapOrderItemRequest[];
 }
 
@@ -164,6 +231,14 @@ export interface IMapQuoteItem {
   amount?: number;
   /** How much of each page has the map (0-1) */
   coverage?: number[];
+  /** Each page: the first and the last year its maps are drawn (null = no area there) */
+  pageYears?: ([number, number] | null)[];
+  /** Each page: less than newMinPercent drawn after the break year, the price of the older maps */
+  pageOld?: boolean[];
+  /** Each page: how much of the whole page (0-100) is drawn after the break year (null = no break year or no area) */
+  pageNewer?: (number | null)[] | null;
+  /** Each page: its price with all copies */
+  pageAmounts?: number[];
 }
 
 export interface IMapQuoteResponse {
@@ -183,6 +258,8 @@ export interface IMapPreviewResponse {
   amount: number;
   items: IMapPreviewItem[];
   title: string;
+  /** E.g. OpenStreetMap that couldn't be had (the reason, and that those parts are white) */
+  warnings?: string[];
 }
 
 export interface IMapOrderItemStatus {
@@ -194,6 +271,21 @@ export interface IMapOrderItemStatus {
   amount: number;
   /** The PDF is made */
   ready: boolean;
+}
+
+/** A paid map of the person who is logged in (MY_ORDERS), bought with any of the logins of the person */
+export interface IMyMapOrder {
+  orderId: number;
+  orderCode: string;
+  token: string;
+  title: string;
+  pages: number;
+  status: MapOrderStatus;
+  creDate: string;
+}
+
+export interface IMyMapOrdersResponse {
+  orders: IMyMapOrder[];
 }
 
 export interface IMapOrderStatus {
@@ -218,6 +310,12 @@ export interface IMapExportAdminResponse {
   layerIds: string[];
   packages: IMapPackage[];
   scales: number[];
+  /** The table MAP_AREAS is in the database (missing from an older server) */
+  areasTable?: boolean;
+  areas?: IMapArea[];
+  yearSettings?: IMapYearSettings;
+  /** The club in the copyright when clubName is '' (cMAP_EXPORT_TITLE) */
+  defaultClubName?: string;
 }
 
 export interface IMapAdminOrder {

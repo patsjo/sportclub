@@ -26,3 +26,7 @@ package-lock.json
 public/favicon*.ico
 /e2e-results
 /e2e/.auth.json
+
+# The folders of the map skills on this computer (.claude/skills/map_paths.py)
+.claude/skills/map_paths.local.json
+__pycache__/

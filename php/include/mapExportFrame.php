@@ -15,7 +15,12 @@
 //# cMAP_EXPORT_FRAMES can limit which ones the server makes.#
 //# A frame has two methods:                                 #
 //#  layout($paper, $orientation)  the page and where the    #
-//#                        map is on it (see default.php)    #
+//#                        map is on it (see default.php),   #
+//#                        optional attributionRight and     #
+//#                        attributionBottom: where the      #
+//#                        copyright of the map ends (the    #
+//#                        lower right corner of the map     #
+//#                        when they are missing)            #
 //#  svg($layout, $info)   the frame drawn over the map:     #
 //#                        logo, title, scale, scale bar,    #
 //#                        the page and what is paid for     #

@@ -35,7 +35,8 @@ import { useMobxStore } from '../../utils/mobxStore';
 import { errorText, formatMoney } from '../invoices/invoiceHelper';
 import { difficultyOptions } from './Difficulty';
 import { ProgressText, useDownloadOrder } from './DownloadOrder';
-import { exportLayers, formatScale } from './mapExportHelper';
+import MapAreasAdmin from './MapAreasAdmin';
+import { exportLayers, formatScale, mapExportDefaultPrices } from './mapExportHelper';
 import PngCourseModal from './PngCourseModal';
 import PricesTable from './PricesTable';
 import XmlCourseModal, { IXmlCourse } from './XmlCourseModal';
@@ -416,7 +417,8 @@ const MapExportAdmin = observer(() => {
             key: 'prices',
             label: t('mapExport.Prices'),
             children: (
-              <Space vertical>
+              // The whole width, the table scrolls on a small phone
+              <Space vertical style={{ width: '100%' }}>
                 <Typography.Title level={5} style={{ margin: 0 }}>
                   {t('mapExport.MapPrices')}
                 </Typography.Title>
@@ -429,6 +431,26 @@ const MapExportAdmin = observer(() => {
             )
           },
           { key: 'packages', label: t('mapExport.Packages'), children: packagesTab },
+          {
+            key: 'areas',
+            label: t('mapExport.MapAreas'),
+            children: (
+              <MapAreasAdmin
+                layers={layers}
+                // An older server has no areas
+                areasTable={!!data.areasTable}
+                areas={data.areas ?? []}
+                yearSettings={
+                  data.yearSettings ?? { clubName: '', breakYear: null, oldPrices: mapExportDefaultPrices() }
+                }
+                defaultClubName={data.defaultClubName ?? ''}
+                prices={prices}
+                post={post}
+                onAreas={areas => setData(old => (old ? { ...old, areas } : old))}
+                onYearSettings={yearSettings => setData(old => (old ? { ...old, yearSettings } : old))}
+              />
+            )
+          },
           { key: 'orders', label: t('mapExport.Orders'), children: ordersTab }
         ]}
       />

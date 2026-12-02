@@ -124,3 +124,53 @@ CREATE TABLE IF NOT EXISTS MAP_ORDERS
     INDEX IDX_MAP_ORDERS_COURSE (COURSE_ID),
     INDEX IDX_MAP_ORDERS_SWISH (SWISH_PAYMENT_ID)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ##########################################################
+-- # The maps of the person on every device: the login of   #
+-- # the buyer, also Google/Facebook without a member       #
+-- # (OAUTH_ID). When the patch was run before this was     #
+-- # added, run only this part.                             #
+-- ##########################################################
+
+ALTER TABLE MAP_ORDERS
+    ADD COLUMN OAUTH_ID INT UNSIGNED DEFAULT NULL AFTER USER_ID,
+    ADD INDEX IDX_MAP_ORDERS_USER (USER_ID),
+    ADD INDEX IDX_MAP_ORDERS_OAUTH (OAUTH_ID);
+
+-- ##########################################################
+-- # The member marks the invoice as handled, paid on or a  #
+-- # payment registered in the bank for MEMBER_HANDLED_DATE #
+-- # (see invoiceTables.sql). When the patch was run before #
+-- # this was added, run only this part.                    #
+-- ##########################################################
+
+ALTER TABLE INVOICES
+    ADD COLUMN MEMBER_HANDLED_DATE DATE DEFAULT NULL AFTER LAST_REMINDER_DATE,
+    ADD COLUMN MEMBER_HANDLED_COMMENT VARCHAR(255) DEFAULT NULL AFTER MEMBER_HANDLED_DATE,
+    ADD COLUMN MEMBER_HANDLED_BY_USER_ID INT UNSIGNED DEFAULT NULL AFTER MEMBER_HANDLED_COMMENT,
+    ADD COLUMN MEMBER_HANDLED_TIME DATETIME DEFAULT NULL AFTER MEMBER_HANDLED_BY_USER_ID;
+
+-- ##########################################################
+-- # The areas of the maps with the year they are drawn     #
+-- # (the copyright "© club 2008–2024" of each page and the #
+-- # price of the older maps, see mapExportTables.sql).     #
+-- # When the patch was run before this was added, run only #
+-- # this part.                                             #
+-- ##########################################################
+
+CREATE TABLE IF NOT EXISTS MAP_AREAS
+(
+    AREA_ID INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    LAYER_ID VARCHAR(64) NOT NULL,
+    NAME VARCHAR(128) DEFAULT NULL,
+    MAP_YEAR SMALLINT UNSIGNED NOT NULL,
+    POLYGON MEDIUMTEXT NOT NULL,
+    XMIN DOUBLE NOT NULL,
+    YMIN DOUBLE NOT NULL,
+    XMAX DOUBLE NOT NULL,
+    YMAX DOUBLE NOT NULL,
+    CRE_DATE DATETIME NOT NULL,
+    MOD_DATE DATETIME NOT NULL,
+    PRIMARY KEY (AREA_ID),
+    INDEX IDX_MAP_AREAS_LAYER (LAYER_ID, MAP_YEAR)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

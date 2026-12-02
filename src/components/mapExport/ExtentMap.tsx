@@ -42,6 +42,8 @@ interface IExtentMapProps {
   courseOverviewUrl?: string;
   /** How much of each page has the map in the chosen quality (0-1), from the server */
   coverage?: number[];
+  /** A text under the number of each page, e.g. the years its maps are drawn */
+  pageNotes?: string[];
   /** The text on a page without the map */
   noMapText: string;
   onMove: (lng: number, lat: number) => void;
@@ -74,6 +76,7 @@ const ExtentMap = ({
   circleMm,
   courseOverviewUrl,
   coverage,
+  pageNotes,
   noMapText,
   onMove
 }: IExtentMapProps) => {
@@ -138,8 +141,12 @@ const ExtentMap = ({
     };
   }, [map, pageFeatures, pageSource]);
 
+  // The notes as one text, the array is new every time the parent renders
+  const notesKey = pageNotes?.join('\u0001') ?? '';
+
   // The pages
   useEffect(() => {
+    const notes = notesKey.split('\u0001');
     const pages = gridPages(layout, scale, lng, lat, cols, rows, overlapMm);
     pageFeatures.clear();
     pages.forEach(page => {
@@ -155,9 +162,12 @@ const ExtentMap = ({
         ])
       );
       const empty = coverage?.[page.index] === 0;
-      const label = [pages.length > 1 ? String(page.index + 1) : '', empty ? noMapText : '']
+      const label = [
+        [pages.length > 1 ? String(page.index + 1) : '', empty ? noMapText : ''].filter(text => text).join(' '),
+        notes[page.index] ?? ''
+      ]
         .filter(text => text)
-        .join(' ');
+        .join('\n');
       feature.setStyle(pageStyle(label, empty));
       pageFeatures.push(feature);
     });
@@ -173,7 +183,7 @@ const ExtentMap = ({
       view.fit(extent, { padding: [24, 24, 24, 24], maxZoom: 17, duration: fitted.current ? 300 : 0 });
       fitted.current = true;
     }
-  }, [cols, coverage, layout, lat, lng, map, noMapText, overlapMm, pageFeatures, pageSource, rows, scale]);
+  }, [cols, coverage, layout, lat, lng, map, noMapText, overlapMm, notesKey, pageFeatures, pageSource, rows, scale]);
 
   // The course, the controls in purple (XML) or the small image (PNG)
   useEffect(() => {

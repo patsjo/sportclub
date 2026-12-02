@@ -62,8 +62,7 @@ const AppContent = observer(() => {
         <Route path="/invoices" element={<MyInvoices key="myInvoices" />} />
         <Route path="/admin/menu" element={<MenuOrder key="menuOrder" />} />
         <Route path="/admin/mapexport" element={<MapExportAdmin key="mapExportAdmin" />} />
-        <Route path="/buymap" element={<BuyMap key="buyMap" />} />
-        <Route path="/köpkarta" element={<BuyMap key="buyMap" />} />
+        <Route path="/shop" element={<BuyMap key="buyMap" />} />
         <Route path="/calendar/eventselector" element={<EventSelector key="eventSelector" />} />
         <Route
           path="/calendar"
