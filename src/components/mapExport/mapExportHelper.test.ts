@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { IMapPrices, IMapVectorTiles } from '../../models/mapExportModel';
 import { drawnBox } from './pngCourseUpload';
 import {
+  packageScales,
+  formatScales,
   findLayout,
   formatMegabytes,
   formatYears,
@@ -295,5 +297,28 @@ describe('the years of the maps', () => {
     expect(yearColor(2024, 2008, 2024)).toBe('hsl(0, 75%, 45%)');
     expect(yearColor(2020, 2020, 2020)).toBe('hsl(0, 75%, 45%)');
     expect(yearColor(2016, 2008, 2024, 0.2)).toBe('hsla(110, 75%, 45%, 0.2)');
+  });
+});
+
+describe('packageScales', () => {
+  const layout = (scale: number) => ({ scale, paper: 'A4' as const, orientation: 'PORTRAIT' as const, pages: [] });
+  const course = (layouts?: ReturnType<typeof layout>[]) =>
+    ({ layouts }) as unknown as Parameters<typeof packageScales>[0]['courses'][number];
+
+  it('is the base scale without courses', () => {
+    expect(packageScales({ scale: 10000, courses: [] })).toEqual([10000]);
+  });
+
+  it('is the scales of the OCAD courses, the base scale is not forced on them', () => {
+    expect(
+      packageScales({ scale: 10000, courses: [course([layout(7500)]), course([layout(5000), layout(7500)])] })
+    ).toEqual([7500, 5000]);
+  });
+
+  it('has the base scale when a course has no layouts (XML/PNG, also an older course)', () => {
+    expect(packageScales({ scale: 10000, courses: [course([layout(4000)]), course(), course([])] })).toEqual([
+      10000, 4000
+    ]);
+    expect(formatScales([10000, 4000])).toBe('1:10 000, 1:4 000');
   });
 });

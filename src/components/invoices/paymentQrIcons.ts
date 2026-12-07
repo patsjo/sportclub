@@ -1,5 +1,4 @@
 import bankgiroIcon from '../../images/payment/bankgiro.png';
-import ibanIcon from '../../images/payment/iban.png';
 import plusgirotIcon from '../../images/payment/plusgirot.svg';
 import swishIcon from '../../images/payment/swish.svg';
 import { PaymentQrType } from './paymentQr';
@@ -8,6 +7,5 @@ import { PaymentQrType } from './paymentQr';
 export const qrIcons: Record<PaymentQrType, string> = {
   Bankgiro: bankgiroIcon,
   PlusGirot: plusgirotIcon,
-  IBAN: ibanIcon,
   Swish: swishIcon
 };

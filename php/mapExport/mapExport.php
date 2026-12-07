@@ -14,13 +14,24 @@
 //#                   scales, prices and the training        #
 //#                   packages with courses                  #
 //#   QUOTE           quality, items (each a map or a        #
-//#                   course, frame, paper, scale, copies):  #
+//#                   course, frame, paper, scale, copies;   #
+//#                   a relay course relay: maps, each team, #
+//#                   leg and variant code, one print each): #
 //#                   the pages, the price and how much of   #
 //#                   each page has the map, an error per    #
 //#                   item                                   #
 //#   PREVIEW         as QUOTE, the pages as SVG             #
 //#   ORDER           as QUOTE, a new order (an              #
 //#                   administrator doesn't pay: ADMIN)      #
+//#                   paymentMethod INVOICE, email, dueDays: #
+//#                   paid with an invoice (logged in, at    #
+//#                   most 50 a day to an address)           #
+//#                   delivery PRINT, print (date, name,     #
+//#                   phone, message): printed by the club,  #
+//#                   the price per runner, the responsible  #
+//#                   gets a mail and downloads the PDFs     #
+//#   SEND_INVOICE    orderId, token, pdf (base64): the      #
+//#                   invoice is mailed once                 #
 //#   ORDER_STATUS    orderId, token                         #
 //#   MY_ORDERS       stored (orderId, token of the maps in  #
 //#                   the browser): the paid maps of the     #
@@ -44,6 +55,11 @@
 //#                   the map in each zoom level (PNG)       #
 //#   FRAME_EXAMPLE   GET frame, layerId, an A4 page of the  #
 //#                   frame over the map (SVG)               #
+//#   FRAME_OVERLAY   GET frame, paper, orientation, scale,  #
+//#                   title, subtitle, page, pages: the      #
+//#                   frame of a page without the map (SVG)  #
+//#   AD_IMAGE        GET adId, the picture of an            #
+//#                   advertisement (PNG or JPEG)            #
 //#  For administrators:                                     #
 //#   ADMIN           the packages (also hidden), prices     #
 //#   SAVE_PRICES     prices (the map without a course)      #
@@ -53,6 +69,33 @@
 //#   DELETE_PACKAGE  packageId (hidden when it is bought)   #
 //#   SAVE_XML_COURSES packageId, courses (name, difficulty, #
 //#                   length, climb, controls)               #
+//#   SAVE_SVG_COURSES packageId, origin (mercator), courses #
+//#                   (name, difficulty, length, climb,      #
+//#                   parts: extent, svg, description,       #
+//#                   points (the controls in order);        #
+//#                   layouts; relay: a relay course, forks  #
+//#                   and leg variations, see relay.ts;      #
+//#                   courseId: replaces that OCAD course,   #
+//#                   its pages stay), OCAD courses          #
+//#   COURSE_SVG      courseId, the parts of an OCAD course  #
+//#                   (origin, parts: extent, svg,           #
+//#                   description) for placing the pages     #
+//#   ADS             the advertisements of the library      #
+//#   SAVE_AD         title, image (an SVG, PNG or JPEG      #
+//#                   data url)                              #
+//#   DELETE_AD       adId                                   #
+//#   SAVE_COURSE_LAYOUTS courseId, layouts: how an OCAD     #
+//#                   course is printed in each scale and    #
+//#                   paper (orientation, pages, control     #
+//#                   descriptions), whiteAreas (over the    #
+//#                   map on all pages, Mercator)            #
+//#   SAVE_LAYOUT_TEMPLATE packageId, template (courseIds,   #
+//#                   layouts with the changes per course,   #
+//#                   whiteAreas), courses ([{courseId,      #
+//#                   layouts}] of each course of it): the   #
+//#                   courses share the template             #
+//#   LEAVE_LAYOUT_TEMPLATE courseId: no longer shared, the  #
+//#                   layouts of the course stay             #
 //#   SAVE_PNG_COURSE packageId, name, difficulty, left,     #
 //#                   top, pixelSize, width, height,         #
 //#                   overview (base64 PNG)                  #
@@ -70,6 +113,20 @@
 //#   SAVE_YEAR_SETTINGS clubName (the copyright), breakYear #
 //#                   (null = one price), oldPrices (a page  #
 //#                   with <25% drawn after the break year)  #
+//#   INVOICE_ORDERS  the maps ordered with an invoice, and  #
+//#                   the paid ones printed by the club      #
+//#                   (printStatus)                          #
+//#   INVOICE_LINK    orderId, shopUrl: paid, the buyer      #
+//#                   gets the link to download the maps     #
+//#   DELETE_INVOICE_ORDER orderId, an unpaid one            #
+//#   SET_PRINT_STATUS orderId, printStatus (ORDERED, PAID,  #
+//#                   PRINTED or DELIVERED), shopUrl: PAID   #
+//#                   of an unpaid invoice is INVOICE_LINK   #
+//#   PRINT_HISTORY   orderId, the changes of the status of  #
+//#                   a printed map, by whom                 #
+//#   SAVE_PRINT_SETTINGS print (price per runner, days      #
+//#                   before, email of the responsible) of   #
+//#                   the map without a course               #
 //# The quote, the preview and the order take osm (true =    #
 //# OpenStreetMap where the orienteering map isn't drawn).   #
 //# -------------------------------------------------------- #
@@ -79,6 +136,10 @@
 //# ----------  ------  ------------------------------------ #
 //# 2026-11-29  PatSjo  Initial version                      #
 //# 2026-12-02  PatSjo  OpenStreetMap, the years of the maps #
+//# 2026-12-06  PatSjo  Paid with an invoice                 #
+//# 2026-12-06  PatSjo  Printed by the club                  #
+//# 2026-12-06  PatSjo  Templates of the pages shared by      #
+//#                     courses                              #
 //############################################################
 
 //############################################################
@@ -114,7 +175,7 @@ $cMAP_EXPORT_EXAMPLES = array(
   'OrienteeringTileLayer' => array('lng' => 15.8553454, 'lat' => 56.1592318, 'meters' => 120)
 );
 // The scales the buyer can choose (a training package has its own scale first)
-$cMAP_EXPORT_SCALES = array(15000, 10000, 7500, 4000, 3000);
+$cMAP_EXPORT_SCALES = array(15000, 10000, 7500, 5000, 4000, 3000);
 $cMAP_EXPORT_DEFAULT_SCALE = 10000;
 // At most this many pages across and down (3 x 3 = 9 pages)
 $cMAP_EXPORT_MAX_COLS = 3;
@@ -146,6 +207,9 @@ $cMAP_EXPORT_OSM_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 $cMAP_EXPORT_OSM_USER_AGENT = '';
 $cMAP_EXPORT_OSM_CACHE_DAYS = 30;
 $cMAP_EXPORT_OSM_DPI = 200;
+// The shop on the web site, the link in the mail to the responsible of the printed maps ('' = /shop on the site of
+// GetInvoiceWebUrl in swishKeys.php)
+$cMAP_EXPORT_SHOP_URL = '';
 
 //############################################################
 
@@ -199,15 +263,17 @@ if (!is_object($input) || !isset($input->iType) || !is_string($input->iType))
 {
   trigger_error('Felaktig parameter "iType".', E_USER_ERROR);
 }
-if ($isGet && !in_array($input->iType, array('DOWNLOAD', 'COURSE_OVERVIEW', 'EXAMPLE', 'FRAME_EXAMPLE'), true))
+if ($isGet && !in_array($input->iType, array('DOWNLOAD', 'COURSE_OVERVIEW', 'EXAMPLE', 'FRAME_EXAMPLE', 'FRAME_OVERLAY', 'AD_IMAGE'), true))
 {
   trigger_error('Felaktig parameter "iType".', E_USER_ERROR);
 }
 
 OpenDatabase();
 $isAdmin = $user_id > 0 && ValidGroup($cADMIN_GROUP_ID);
-$adminTypes = array('ADMIN', 'SAVE_PRICES', 'SAVE_PACKAGE', 'DELETE_PACKAGE', 'SAVE_XML_COURSES', 'SAVE_PNG_COURSE', 'ADD_COURSE_IMAGE',
-                    'COMPLETE_COURSE', 'UPDATE_COURSE', 'DELETE_COURSE', 'ORDERS', 'SAVE_AREA', 'DELETE_AREA', 'SAVE_YEAR_SETTINGS');
+$adminTypes = array('ADMIN', 'SAVE_PRICES', 'SAVE_PACKAGE', 'DELETE_PACKAGE', 'SAVE_XML_COURSES', 'SAVE_SVG_COURSES', 'SAVE_PNG_COURSE', 'ADD_COURSE_IMAGE',
+                    'COURSE_SVG', 'SAVE_COURSE_LAYOUTS', 'SAVE_LAYOUT_TEMPLATE', 'LEAVE_LAYOUT_TEMPLATE', 'ADS', 'SAVE_AD', 'DELETE_AD', 'COMPLETE_COURSE', 'UPDATE_COURSE',
+                    'DELETE_COURSE', 'ORDERS', 'SAVE_AREA', 'DELETE_AREA', 'SAVE_YEAR_SETTINGS', 'INVOICE_ORDERS', 'INVOICE_LINK', 'SET_PRINT_STATUS', 'PRINT_HISTORY',
+                    'DELETE_INVOICE_ORDER', 'SAVE_PRINT_SETTINGS');
 if (in_array($input->iType, $adminTypes, true) && !$isAdmin)
 {
   NotAuthorized(true);
@@ -242,6 +308,121 @@ function mxDifficulty($iInput)
 {
   global $cMAP_EXPORT_DIFFICULTIES;
   return isset($iInput->difficulty) && in_array($iInput->difficulty, $cMAP_EXPORT_DIFFICULTIES, true) ? $iInput->difficulty : null;
+}
+
+// The email address of the person who is logged in (the user, the Google/Facebook account or the guest), '' when it
+// is unknown, the address the invoice is sent to from the start
+function mxBuyerEmail()
+{
+  global $user_id, $oauth_id, $oauthGuest;
+  $email = null;
+  if ($user_id > 0)
+  {
+    $row = sqlFirstRow(sprintf("SELECT email FROM users WHERE user_id = %d", $user_id));
+    $email = is_null($row) ? null : $row['email'];
+  }
+  if (is_null(mapExportValidEmail($email)) && $oauth_id > 0)
+  {
+    $row = sqlFirstRow(sprintf("SELECT email FROM user_oauth WHERE oauth_id = %d", $oauth_id));
+    $email = is_null($row) ? null : $row['email'];
+  }
+  if (is_null(mapExportValidEmail($email)) && $user_id <= 0 && $oauth_id <= 0 && is_array($oauthGuest) && isset($oauthGuest['e']))
+  {
+    $email = $oauthGuest['e'];
+  }
+  $valid = mapExportValidEmail($email);
+  return is_null($valid) ? '' : $valid;
+}
+
+// Somebody is logged in (a user, a Google/Facebook account or a guest), needed to pay with an invoice
+function mxLoggedIn()
+{
+  global $user_id, $oauth_id, $oauthGuest;
+  return $user_id > 0 || $oauth_id > 0 || !is_null($oauthGuest);
+}
+
+// The invoice orders for the administrator, and the maps printed by the club that are paid (or free), the unpaid
+// invoices first, with the name of the buyer and the status of the printed maps
+function mxInvoiceOrders()
+{
+  global $cMAP_EXPORT_ORDER_SELECT;
+  $orders = array();
+  $withOAuth = mapExportHasOAuthColumn();
+  $result = sqlQueryOrError(str_replace("SELECT o.*,", "SELECT o.*, u.first_name AS BUYER_FIRST_NAME, u.last_name AS BUYER_LAST_NAME, " .
+                                        ($withOAuth ? "a.name AS BUYER_OAUTH_NAME," : "NULL AS BUYER_OAUTH_NAME,"), $cMAP_EXPORT_ORDER_SELECT) .
+                            "LEFT OUTER JOIN users u ON (u.user_id = o.USER_ID) " .
+                            ($withOAuth ? "LEFT OUTER JOIN user_oauth a ON (a.oauth_id = o.OAUTH_ID) " : "") .
+                            "WHERE (o.PAYMENT_METHOD = 'INVOICE'" . (mapExportHasPrintColumns() ? " OR (o.DELIVERY = 'PRINT' AND o.STATUS <> 'UNPAID')" : "") . ") " .
+                            "ORDER BY CASE WHEN o.STATUS = 'UNPAID' THEN 0 ELSE 1 END, o.ORDER_ID DESC LIMIT 300");
+  while ($row = \db\mysql_fetch_assoc($result))
+  {
+    $order = mapExportOrderFromRow($row);
+    $order['items'] = array_map(function ($iItem) {
+      return array('title' => $iItem['title'], 'pages' => $iItem['pages']);
+    }, $order['parameters']['items']);
+    unset($order['parameters']);
+    $name = trim((string) $row['BUYER_FIRST_NAME'] . ' ' . (string) $row['BUYER_LAST_NAME']);
+    $order['buyerName'] = $name != '' ? $name : (is_null($row['BUYER_OAUTH_NAME']) ? '' : $row['BUYER_OAUTH_NAME']);
+    $order['printStatus'] = $order['delivery'] == 'PRINT' ? mapOrderPrintStatus($row) : null;
+    $orders[] = $order;
+  }
+  \db\mysql_free_result($result);
+  return $orders;
+}
+
+// An invoice order of the administrator
+function mxLoadInvoiceOrder($iInput)
+{
+  if (!mapExportHasInvoiceColumns())
+  {
+    trigger_error('Kolumnerna för fakturor saknas, kör den sista delen av mysql/patches/sportclub_patch_2.8.sql.', E_USER_ERROR);
+  }
+  $order = mapExportLoadOrder(mxInt($iInput, 'orderId'), null);
+  if (is_null($order) || $order['paymentMethod'] != 'INVOICE')
+  {
+    trigger_error('Fakturabeställningen finns inte.', E_USER_ERROR);
+  }
+  return $order;
+}
+
+// The administrator has seen the payment of an invoice order: it is paid (unless it is already, a printed map too) and
+// the buyer gets the link to download the maps (the receipt of printed maps). Nothing is saved when the mail can't be
+// sent.
+function mxInvoicePaid($iOrder, $iInput)
+{
+  global $user_id;
+  $shopUrl = isset($iInput->shopUrl) && is_string($iInput->shopUrl) && preg_match('#^https?://[^\s"<>]+$#', $iInput->shopUrl)
+    ? $iInput->shopUrl : null;
+  if (is_null($shopUrl))
+  {
+    trigger_error('Felaktig parameter "shopUrl".', E_USER_ERROR);
+  }
+  if ($iOrder['status'] != 'UNPAID' && !mapExportCanDownload($iOrder))
+  {
+    trigger_error('Köpet kan inte laddas ner.', E_USER_ERROR);
+  }
+  $link = $shopUrl . (strpos($shopUrl, '?') === false ? '?' : '&') . 'order=' . $iOrder['orderId'] . '&token=' . $iOrder['token'];
+  $club = isset($GLOBALS['cMAP_EXPORT_TITLE']) ? $GLOBALS['cMAP_EXPORT_TITLE'] : '';
+  // The printed maps are fetched, the buyer only gets the receipt
+  $text = "Hej!\r\n\r\n" .
+          "Vi har fått din betalning för " . $iOrder['title'] . " (" . $iOrder['orderCode'] . "), tack!\r\n\r\n" .
+          ($iOrder['delivery'] == 'PRINT'
+            ? "Kartorna skrivs ut av klubben till " . $iOrder['printDate'] . ".\r\n"
+            : "Ladda ner kartan här:\r\n" . $link . "\r\n\r\n" .
+              "Länken är din, dela den inte. Är du inloggad finns kartan också under Mina kartor.\r\n") .
+          ($club != '' ? "\r\nMed vänliga hälsningar\r\n" . $club . "\r\n" : "");
+  if (!mapExportSendMail($iOrder['invoiceEmail'], $iOrder['delivery'] == 'PRINT' ? 'Kvitto ' . $iOrder['orderCode'] . ' – ' . $iOrder['title']
+                                                 : 'Din karta ' . $iOrder['orderCode'] . ' är klar att ladda ner', $text))
+  {
+    trigger_error('Mejlet kunde inte skickas till ' . $iOrder['invoiceEmail'] . '.', E_USER_ERROR);
+  }
+  if ($iOrder['status'] == 'UNPAID')
+  {
+    sqlQueryOrError(sprintf("UPDATE MAP_ORDERS SET STATUS = 'PAID', PAID_AMOUNT = AMOUNT, PAID_DATE = NOW() " .
+                            "WHERE ORDER_ID = %d AND STATUS = 'UNPAID'", $iOrder['orderId']));
+    setMapOrderPrintStatus($iOrder['orderId'], 'PAID', $user_id, 'ORDERED');
+  }
+  sqlQueryOrError(sprintf("UPDATE MAP_ORDERS SET LINK_SENT_DATE = NOW() WHERE ORDER_ID = %d", $iOrder['orderId']));
 }
 
 // The order of the buyer (orderId + token), or of an administrator without the token
@@ -393,6 +574,10 @@ switch ($input->iType)
 {
   case 'CONFIG':
     $rows->swishEnabled = swishEnabled();
+    // The map can be paid with an invoice by someone who is logged in, to their address from the start
+    $rows->invoiceEnabled = mapExportInvoiceEnabled();
+    $rows->loggedIn = mxLoggedIn();
+    $rows->buyerEmail = $rows->invoiceEnabled && $rows->loggedIn ? mxBuyerEmail() : '';
     $rows->isAdmin = $isAdmin;
     $rows->maxCols = intval($cMAP_EXPORT_MAX_COLS);
     $rows->maxRows = intval($cMAP_EXPORT_MAX_ROWS);
@@ -458,11 +643,14 @@ switch ($input->iType)
                                     : mapExportNewerPercent($layerId, $rows->oldPrices['breakYear']));
       }
     }
+    // Printed by the club: the price per runner and the days before (not the responsible), null = not printed
+    $rows->print = mapExportPublicPrint(mapExportGeneralPrint());
     $rows->packages = mapExportLoadPackages(false);
     foreach ($rows->packages as $index => $package)
     {
       $years = mapExportPackageYears($package);
       $rows->packages[$index]['years'] = is_null($years) ? null : array('from' => $years[0], 'to' => $years[1]);
+      $rows->packages[$index]['print'] = mapExportPublicPrint($package['print']);
     }
     // The layers with an example of the zoom levels (EXAMPLE), and its size
     $rows->examples = array();
@@ -510,6 +698,50 @@ switch ($input->iType)
     readfile($file);
     exit(0);
 
+  case 'FRAME_OVERLAY':
+    $svg = mapExportFrameOverlaySvg(isset($input->frame) && is_string($input->frame) ? $input->frame : '',
+                                    isset($input->paper) && is_string($input->paper) ? $input->paper : '',
+                                    isset($input->orientation) && is_string($input->orientation) ? $input->orientation : '',
+                                    mxInt($input, 'scale', 10000), mxString($input, 'title', 100), mxString($input, 'subtitle', 100),
+                                    mxInt($input, 'page'), mxInt($input, 'pages', 1));
+    CloseDatabase();
+    while (ob_get_level() > 0)
+    {
+      ob_end_clean();
+    }
+    if (is_null($svg))
+    {
+      http_response_code(404);
+      exit(0);
+    }
+    header('Content-Type: image/svg+xml');
+    header('Content-Length: ' . strlen($svg));
+    header('Cache-Control: public, max-age=600');
+    echo $svg;
+    exit(0);
+
+  case 'AD_IMAGE':
+    // The picture of an advertisement (it is printed on the maps, anyone may see it)
+    $row = mapExportHasAdsTable() ? sqlFirstRow(sprintf("SELECT MIME, IMAGE FROM MAP_ADS WHERE AD_ID = %d", mxInt($input, 'adId'))) : null;
+    CloseDatabase();
+    while (ob_get_level() > 0)
+    {
+      ob_end_clean();
+    }
+    if (is_null($row))
+    {
+      http_response_code(404);
+      exit(0);
+    }
+    header('Content-Type: ' . $row['MIME']);
+    header('Content-Length: ' . strlen($row['IMAGE']));
+    header('Cache-Control: public, max-age=86400');
+    // An SVG opened by itself runs nothing (it is checked when saved, this is in case)
+    header('X-Content-Type-Options: nosniff');
+    header("Content-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox");
+    echo $row['IMAGE'];
+    exit(0);
+
   case 'EXAMPLE':
     $file = mapExportExampleFile(isset($input->layerId) && is_string($input->layerId) ? $input->layerId : '', mxInt($input, 'zoom'));
     CloseDatabase();
@@ -549,8 +781,40 @@ switch ($input->iType)
 
   case 'ORDER':
     $valid = mapExportValidOrder($input);
-    // Orders that were never paid are removed after a week
+    // Paid with an invoice: somebody logged in, the invoice is mailed to the address (SEND_INVOICE), at most
+    // MAP_EXPORT_INVOICES_PER_DAY to an address. A free map or an administrator doesn't pay.
+    $byInvoice = isset($input->paymentMethod) && $input->paymentMethod === 'INVOICE' && $valid['amount'] > 0 && !$isAdmin;
+    $invoiceEmail = null;
+    $dueDays = 30;
+    if ($byInvoice)
+    {
+      if (!mapExportInvoiceEnabled())
+      {
+        trigger_error('Betalning med faktura är inte påslaget.', E_USER_ERROR);
+      }
+      if (!mxLoggedIn())
+      {
+        trigger_error('Logga in för att betala med faktura.', E_USER_ERROR);
+      }
+      $invoiceEmail = mapExportValidEmail(isset($input->email) ? $input->email : null);
+      if (is_null($invoiceEmail))
+      {
+        trigger_error('Ange en giltig e-postadress för fakturan.', E_USER_ERROR);
+      }
+      $sent = sqlFirstRow(sprintf("SELECT COUNT(*) AS NUMBER_OF FROM MAP_ORDERS WHERE INVOICE_EMAIL = %s " .
+                                  "AND CRE_DATE > DATE_SUB(NOW(), INTERVAL 1 DAY)", mxSql($invoiceEmail)));
+      if (intval($sent['NUMBER_OF']) >= MAP_EXPORT_INVOICES_PER_DAY)
+      {
+        trigger_error('Högst ' . MAP_EXPORT_INVOICES_PER_DAY . ' fakturor per e-postadress och dygn, försök igen i morgon.', E_USER_ERROR);
+      }
+      // The days to the due date of the club (its invoice settings), 1-90
+      $dueDays = max(1, min(90, mxInt($input, 'dueDays', 30)));
+    }
+    // Printed: the date of the training (at least the days before) and who fetches the maps
+    $printInfo = $valid['delivery'] == 'PRINT' ? mapExportValidPrintInfo($input, $valid['printDays']) : null;
+    // Orders that were never paid are removed after a week, not the invoices (the administrator removes them)
     sqlQueryOrError("DELETE FROM MAP_ORDERS WHERE STATUS = 'UNPAID' AND CRE_DATE < DATE_SUB(NOW(), INTERVAL 7 DAY) " .
+                    (mapExportHasInvoiceColumns() ? "AND PAYMENT_METHOD <> 'INVOICE' " : "") .
                     "AND NOT EXISTS (SELECT 1 FROM SWISH_PAYMENTS s WHERE s.MAP_ORDER_ID = MAP_ORDERS.ORDER_ID)");
     $token = bin2hex(random_bytes(16));
     // An administrator doesn't pay, the price is saved but nothing is paid
@@ -574,7 +838,143 @@ switch ($input->iType)
                             $status,
                             $status == 'UNPAID' ? 'NULL' : 'NOW()',
                             $user_id > 0 ? intval($user_id) : 'NULL'));
-    $rows = mapExportOrderStatus(mapExportLoadOrder(\db\mysql_insert_id(), $token));
+    $orderId = \db\mysql_insert_id();
+    if ($byInvoice)
+    {
+      sqlQueryOrError(sprintf("UPDATE MAP_ORDERS SET PAYMENT_METHOD = 'INVOICE', INVOICE_EMAIL = %s, " .
+                              "INVOICE_DUE_DATE = DATE_ADD(CURDATE(), INTERVAL %d DAY) WHERE ORDER_ID = %d",
+                              mxSql($invoiceEmail), $dueDays, $orderId));
+    }
+    if ($valid['delivery'] == 'PRINT')
+    {
+      // Printed by the club: the responsible gets the order (the mail is made now, sent when it is paid, the invoice
+      // is sent, or now when nothing is paid) and downloads the PDFs with a token of their own
+      $printToken = bin2hex(random_bytes(16));
+      $buyerEmail = !is_null($invoiceEmail) ? $invoiceEmail : (mxLoggedIn() ? mxBuyerEmail() : '');
+      sqlQueryOrError(sprintf("UPDATE MAP_ORDERS SET DELIVERY = 'PRINT', PRINT_DATE = '%s', PRINT_NAME = %s, PRINT_PHONE = %s, " .
+                              "PRINT_MESSAGE = %s, PRINT_EMAIL = %s, PRINT_TOKEN = '%s', PRINT_MAIL_TEXT = %s WHERE ORDER_ID = %d",
+                              $printInfo['date'], mxSql($printInfo['name']), mxSql($printInfo['phone']), mxSql($printInfo['message']),
+                              mxSql($valid['printEmail']), $printToken,
+                              mxSql(mapExportPrintMailText($orderId, $printToken, $valid, $printInfo, $buyerEmail)), $orderId));
+      if ($status == 'FREE' || $status == 'ADMIN')
+      {
+        sendMapOrderPrintMail($orderId, $status == 'FREE' ? 'Gratis, ingen betalning.' : 'Beställd av en administratör, ingen betalning.');
+      }
+      // Its first status, by the buyer (nothing to pay: paid)
+      setMapOrderPrintStatus($orderId, $status == 'UNPAID' ? 'ORDERED' : 'PAID', $user_id, null, true);
+    }
+    $rows = mapExportOrderStatus(mapExportLoadOrder($orderId, $token));
+    break;
+
+  case 'SEND_INVOICE':
+    // The invoice the browser made (a PDF with the preview of the maps) is mailed once to the address of the order
+    $order = mxLoadOrder($input);
+    if ($order['paymentMethod'] != 'INVOICE' || $order['status'] != 'UNPAID')
+    {
+      trigger_error('Köpet betalas inte med faktura.', E_USER_ERROR);
+    }
+    if (!is_null($order['invoiceSentDate']))
+    {
+      trigger_error('Fakturan är redan skickad.', E_USER_ERROR);
+    }
+    $pdf = isset($input->pdf) && is_string($input->pdf) ? base64_decode($input->pdf, true) : false;
+    if ($pdf === false || strlen($pdf) > 20 * 1024 * 1024 || substr($pdf, 0, 5) != '%PDF-')
+    {
+      trigger_error('Fakturan kunde inte läsas.', E_USER_ERROR);
+    }
+    $club = isset($GLOBALS['cMAP_EXPORT_TITLE']) ? $GLOBALS['cMAP_EXPORT_TITLE'] : '';
+    $text = "Hej!\r\n\r\n" .
+            "Tack för din beställning av " . $order['title'] . " (" . $order['orderCode'] . ")" . ($club != '' ? " från " . $club : "") . ".\r\n\r\n" .
+            "Fakturan är bifogad, med en förhandsvisning av kartan. Betala " . mapExportMoneyText($order['amount']) . " kr senast " .
+            $order['invoiceDueDate'] . " och ange " . $order['orderCode'] . " som meddelande. Betalningsuppgifterna finns i fakturan.\r\n\r\n" .
+            ($order['delivery'] == 'PRINT'
+              ? "Kartorna skrivs ut av klubben till " . $order['printDate'] . ".\r\n"
+              : "När vi har sett din betalning får du ett mejl med en länk där du laddar ner kartan.\r\n") .
+            ($club != '' ? "\r\nMed vänliga hälsningar\r\n" . $club . "\r\n" : "");
+    if (!mapExportSendMail($order['invoiceEmail'], 'Faktura ' . $order['orderCode'] . ' – ' . $order['title'], $text,
+                           'Faktura_' . $order['orderCode'] . '.pdf', $pdf))
+    {
+      trigger_error('Fakturan kunde inte skickas till ' . $order['invoiceEmail'] . '.', E_USER_ERROR);
+    }
+    sqlQueryOrError(sprintf("UPDATE MAP_ORDERS SET INVOICE_SENT_DATE = NOW() WHERE ORDER_ID = %d", $order['orderId']));
+    // Printed by the club: the responsible gets the order now (it is printed before the invoice is paid)
+    sendMapOrderPrintMail($order['orderId'], 'Betalas mot faktura ' . $order['orderCode'] . ' till ' . $order['invoiceEmail'] .
+                                             ', förfaller ' . $order['invoiceDueDate'] . ' (inte betald än).');
+    $rows = mapExportOrderStatus(mxLoadOrder($input));
+    break;
+
+  case 'INVOICE_ORDERS':
+    if (!mapExportHasInvoiceColumns())
+    {
+      trigger_error('Kolumnerna för fakturor saknas, kör den sista delen av mysql/patches/sportclub_patch_2.8.sql.', E_USER_ERROR);
+    }
+    $rows->orders = mxInvoiceOrders();
+    // The status of the printed maps can be changed (the last part of sportclub_patch_2.8.sql)
+    $rows->printStatus = mapOrderHasPrintStatus();
+    break;
+
+  case 'INVOICE_LINK':
+    // The administrator has seen the payment: the order is paid (unless it is already) and the buyer gets the link
+    // to download the maps. Nothing is saved when the mail can't be sent.
+    mxInvoicePaid(mxLoadInvoiceOrder($input), $input);
+    $rows->orders = mxInvoiceOrders();
+    break;
+
+  case 'SET_PRINT_STATUS':
+    // The status of a map printed by the club, by the administrator (saved with by whom). Paid of an unpaid invoice
+    // is the same as INVOICE_LINK: it is paid and the buyer gets the receipt.
+    if (!mapOrderHasPrintStatus())
+    {
+      trigger_error('Utskriftsstatusen saknas i databasen, kör den sista delen av mysql/patches/sportclub_patch_2.8.sql.', E_USER_ERROR);
+    }
+    $printStatus = isset($input->printStatus) && is_string($input->printStatus) ? $input->printStatus : '';
+    if (!in_array($printStatus, mapOrderPrintStatuses(), true))
+    {
+      trigger_error('Felaktig parameter "printStatus".', E_USER_ERROR);
+    }
+    $order = mapExportLoadOrder(mxInt($input, 'orderId'), null);
+    if (is_null($order) || $order['delivery'] != 'PRINT')
+    {
+      trigger_error('Utskriftsbeställningen finns inte.', E_USER_ERROR);
+    }
+    if ($printStatus == 'PAID' && $order['paymentMethod'] == 'INVOICE' && $order['status'] == 'UNPAID')
+    {
+      mxInvoicePaid($order, $input);
+    }
+    setMapOrderPrintStatus($order['orderId'], $printStatus, $user_id);
+    $rows->orders = mxInvoiceOrders();
+    $rows->printStatus = true;
+    break;
+
+  case 'PRINT_HISTORY':
+    // Every change of the status of a printed map, the oldest first, by whom (the name of the user)
+    $rows->history = array();
+    if (mapOrderHasPrintStatus())
+    {
+      $result = sqlQueryOrError(sprintf("SELECT h.OLD_STATUS, h.NEW_STATUS, h.CHANGED_BY_USER_ID, h.CRE_DATE, u.first_name, u.last_name " .
+                                        "FROM MAP_ORDER_HISTORY h LEFT OUTER JOIN users u ON (u.user_id = h.CHANGED_BY_USER_ID) " .
+                                        "WHERE h.ORDER_ID = %d ORDER BY h.HISTORY_ID", mxInt($input, 'orderId')));
+      while ($row = \db\mysql_fetch_assoc($result))
+      {
+        $name = trim((string) $row['first_name'] . ' ' . (string) $row['last_name']);
+        $rows->history[] = array('oldStatus' => $row['OLD_STATUS'], 'newStatus' => $row['NEW_STATUS'],
+                                 'changedBy' => is_null($row['CHANGED_BY_USER_ID']) ? null : ($name != '' ? $name : '#' . $row['CHANGED_BY_USER_ID']),
+                                 'date' => $row['CRE_DATE']);
+      }
+      \db\mysql_free_result($result);
+    }
+    break;
+
+  case 'DELETE_INVOICE_ORDER':
+    // An order made by mistake, only when it isn't paid
+    $order = mxLoadInvoiceOrder($input);
+    if ($order['status'] != 'UNPAID')
+    {
+      trigger_error('Bara obetalda beställningar kan tas bort.', E_USER_ERROR);
+    }
+    sqlQueryOrError(sprintf("DELETE FROM SWISH_PAYMENTS WHERE MAP_ORDER_ID = %d AND STATUS <> 'PAID'", $order['orderId']));
+    sqlQueryOrError(sprintf("DELETE FROM MAP_ORDERS WHERE ORDER_ID = %d AND STATUS = 'UNPAID'", $order['orderId']));
+    $rows->orders = mxInvoiceOrders();
     break;
 
   case 'MY_ORDERS':
@@ -607,6 +1007,8 @@ switch ($input->iType)
     }
     $result = sqlQueryOrError("SELECT o.ORDER_ID, o.ORDER_TOKEN, o.TITLE, o.PAGES, o.STATUS, o.CRE_DATE FROM MAP_ORDERS o " .
                               "WHERE o.STATUS IN ('PAID', 'FREE', 'ADMIN') AND " . mapExportMyOrdersWhere($user_id, $oauth_id) .
+                              // The printed maps aren't downloaded by the buyer
+                              (mapExportHasPrintColumns() ? " AND o.DELIVERY = 'PDF'" : "") .
                               " ORDER BY o.CRE_DATE DESC, o.ORDER_ID DESC LIMIT 500");
     while ($row = \db\mysql_fetch_assoc($result))
     {
@@ -787,6 +1189,186 @@ switch ($input->iType)
     $rows->areas = mapExportLoadAreas(null);
     $rows->yearSettings = mapExportYearSettings();
     $rows->defaultClubName = mapExportSetting('cMAP_EXPORT_TITLE', '');
+    // The maps ordered with an invoice can be handled (the columns are in the database)
+    $rows->invoiceOrders = mapExportHasInvoiceColumns();
+    // The printed map without a course (the packages have their own), null without the columns
+    $rows->print = mapExportHasPrintColumns() ? mapExportGeneralPrint() : null;
+    // The map on the page for each paper in the frames of the club, the first one first: the admin places the pages of
+    // the OCAD courses in the first one and sees them in the others
+    $frameIds = array();
+    if (isset($input->frames) && is_array($input->frames))
+    {
+      foreach ($input->frames as $frameId)
+      {
+        if (is_string($frameId) && mapExportFrameExists($frameId) && !in_array($frameId, $frameIds, true))
+        {
+          $frameIds[] = $frameId;
+        }
+      }
+    }
+    if (count($frameIds) == 0)
+    {
+      $frameIds[] = mapExportFrameId(null);
+    }
+    $rows->layouts = array();
+    foreach ($frameIds as $frameId)
+    {
+      foreach ($cMAP_EXPORT_PAPERS as $paper)
+      {
+        foreach ($cMAP_EXPORT_ORIENTATIONS as $orientation)
+        {
+          $layout = mapExportFrameLayout($paper, $orientation, $frameId);
+          // reserved: what the control description must not cover (the copyright and what the frame draws on the map)
+          $rows->layouts[] = array('frame' => $frameId, 'paper' => $paper, 'orientation' => $orientation,
+                                   'pageWidth' => $layout['pageWidth'], 'pageHeight' => $layout['pageHeight'], 'mapX' => $layout['mapX'],
+                                   'mapY' => $layout['mapY'], 'mapWidth' => $layout['mapWidth'], 'mapHeight' => $layout['mapHeight'],
+                                   'reserved' => mapExportDescriptionReserved($layout));
+        }
+      }
+    }
+    $rows->maxCols = intval($cMAP_EXPORT_MAX_COLS);
+    $rows->maxRows = intval($cMAP_EXPORT_MAX_ROWS);
+    $rows->overlapMm = floatval($cMAP_EXPORT_OVERLAP_MM);
+    break;
+
+  case 'COURSE_SVG':
+    $course = mapExportLoadCourse(mxInt($input, 'courseId'));
+    if (is_null($course) || is_null($course['svg']))
+    {
+      trigger_error('Banan finns inte.', E_USER_ERROR);
+    }
+    $rows->origin = $course['svg']['origin'];
+    $rows->parts = $course['svg']['parts'];
+    break;
+
+  case 'SAVE_COURSE_LAYOUTS':
+    $course = mapExportLoadCourse(mxInt($input, 'courseId'));
+    if (is_null($course) || is_null($course['svg']))
+    {
+      trigger_error('Banan finns inte.', E_USER_ERROR);
+    }
+    $layouts = mapExportValidCourseLayouts(isset($input->layouts) ? $input->layouts : null, count($course['svg']['parts']),
+                                           mapExportPackageScales(mapExportLoadPackage($course['packageId'])));
+    $whiteAreas = mapExportValidWhiteAreas(isset($input->whiteAreas) ? $input->whiteAreas : null);
+    if (is_null($layouts) || count($layouts) == 0 || is_null($whiteAreas))
+    {
+      trigger_error('Sidorna av banan ' . $course['name'] . ' kunde inte sparas.', E_USER_ERROR);
+    }
+    $svg = $course['svg'];
+    $svg['layouts'] = $layouts;
+    // White areas over the map on all pages of the course
+    if (count($whiteAreas) > 0)
+    {
+      $svg['whiteAreas'] = $whiteAreas;
+    }
+    else
+    {
+      unset($svg['whiteAreas']);
+    }
+    sqlQueryOrError(sprintf("UPDATE MAP_PACKAGE_COURSES SET CONTROLS = %s WHERE COURSE_ID = %d", mxSql(json_encode($svg)), $course['courseId']));
+    $rows->packages = mapExportLoadPackages(true);
+    break;
+
+  case 'SAVE_LAYOUT_TEMPLATE':
+    // Each course of the template with its own layouts (made from the template in the browser) and the white areas of
+    // the template, all checked before anything is saved
+    $packageId = mxInt($input, 'packageId');
+    $template = mapExportValidLayoutTemplate(isset($input->template) ? $input->template : null, $packageId);
+    if (is_null($template))
+    {
+      trigger_error('Mallen kunde inte sparas.', E_USER_ERROR);
+    }
+    $scales = mapExportPackageScales(mapExportLoadPackage($packageId));
+    $saved = array();
+    foreach (isset($input->courses) && is_array($input->courses) ? $input->courses : array() as $inputCourse)
+    {
+      $inputCourse = (array) $inputCourse;
+      $course = mapExportLoadCourse(isset($inputCourse['courseId']) ? intval($inputCourse['courseId']) : 0);
+      if (is_null($course) || is_null($course['svg']) || !in_array($course['courseId'], $template['courseIds'], true))
+      {
+        trigger_error('Banan finns inte i mallen.', E_USER_ERROR);
+      }
+      $layouts = mapExportValidCourseLayouts(isset($inputCourse['layouts']) ? $inputCourse['layouts'] : null,
+                                             count($course['svg']['parts']), $scales);
+      if (is_null($layouts) || count($layouts) == 0)
+      {
+        trigger_error('Sidorna av banan ' . $course['name'] . ' kunde inte sparas.', E_USER_ERROR);
+      }
+      $svg = $course['svg'];
+      $svg['layouts'] = $layouts;
+      unset($svg['whiteAreas']);
+      if (count($template['whiteAreas']) > 0)
+      {
+        $svg['whiteAreas'] = $template['whiteAreas'];
+      }
+      $svg['layoutTemplate'] = $template;
+      $saved[$course['courseId']] = $svg;
+    }
+    if (count($saved) != count($template['courseIds']))
+    {
+      trigger_error('Alla banor i mallen måste sparas.', E_USER_ERROR);
+    }
+    // The courses leave the templates they shared before
+    mapExportLeaveLayoutTemplates($packageId, $template['courseIds']);
+    foreach ($saved as $courseId => $svg)
+    {
+      sqlQueryOrError(sprintf("UPDATE MAP_PACKAGE_COURSES SET CONTROLS = %s WHERE COURSE_ID = %d", mxSql(json_encode($svg)), $courseId));
+    }
+    $rows->packages = mapExportLoadPackages(true);
+    break;
+
+  case 'LEAVE_LAYOUT_TEMPLATE':
+    $course = mxLoadCourse(mxInt($input, 'courseId'));
+    mapExportLeaveLayoutTemplates($course['packageId'], array($course['courseId']));
+    $rows->packages = mapExportLoadPackages(true);
+    break;
+
+  case 'ADS':
+    if (!mapExportHasAdsTable())
+    {
+      trigger_error('Tabellen MAP_ADS saknas, kör MAP_ADS-delen av mysql/patches/sportclub_patch_2.8.sql.', E_USER_ERROR);
+    }
+    $rows->ads = mapExportLoadAds();
+    break;
+
+  case 'SAVE_AD':
+    if (!mapExportHasAdsTable())
+    {
+      trigger_error('Tabellen MAP_ADS saknas, kör MAP_ADS-delen av mysql/patches/sportclub_patch_2.8.sql.', E_USER_ERROR);
+    }
+    // An SVG (as the browser made it, see mapExportValidAdSvg), PNG or JPEG as a data url, at most 5 MB
+    $image = isset($input->image) && is_string($input->image) &&
+      preg_match('/^data:image\/(png|jpeg|svg\+xml);base64,(.*)$/s', $input->image, $match) ? base64_decode($match[2], true) : false;
+    if ($image !== false && $match[1] == 'svg+xml')
+    {
+      $svg = mapExportValidAdSvg($image);
+      $size = is_null($svg) ? false : array($svg['width'], $svg['height'], 'mime' => 'image/svg+xml');
+    }
+    else
+    {
+      $size = $image === false || strlen($image) > 5 * 1024 * 1024 ? false : @getimagesizefromstring($image);
+    }
+    if ($size === false || !in_array($size['mime'], array('image/png', 'image/jpeg', 'image/svg+xml'), true) || $size[0] < 1 ||
+        $size[1] < 1)
+    {
+      trigger_error('Reklambilden måste vara en SVG-, PNG- eller JPEG-bild under 5 MB, och en SVG får bara ha det som kan skrivas ut.',
+                    E_USER_ERROR);
+    }
+    $title = mxString($input, 'title', 128);
+    sqlQueryOrError(sprintf("INSERT INTO MAP_ADS (TITLE, MIME, WIDTH, HEIGHT, IMAGE, CRE_DATE) VALUES (%s, %s, %d, %d, %s, NOW())",
+                            mxSql($title != '' ? $title : 'Reklam'), mxSql($size['mime']), $size[0], $size[1], mxSql($image)));
+    $rows->ad = array('adId' => intval(\db\mysql_insert_id()), 'title' => $title != '' ? $title : 'Reklam', 'width' => $size[0],
+                      'height' => $size[1], 'mime' => $size['mime']);
+    break;
+
+  case 'DELETE_AD':
+    if (!mapExportHasAdsTable())
+    {
+      trigger_error('Tabellen MAP_ADS saknas, kör MAP_ADS-delen av mysql/patches/sportclub_patch_2.8.sql.', E_USER_ERROR);
+    }
+    // The pages where it is placed skip it (mapExportAdPictures)
+    sqlQueryOrError(sprintf("DELETE FROM MAP_ADS WHERE AD_ID = %d", mxInt($input, 'adId')));
+    $rows->deleted = true;
     break;
 
   case 'SAVE_PRICES':
@@ -798,6 +1380,15 @@ switch ($input->iType)
   case 'SAVE_YEAR_SETTINGS':
     $rows->yearSettings = mapExportValidYearSettings($input);
     saveSetting($cMAP_EXPORT_YEARS_SETTING, $rows->yearSettings, $user_id);
+    break;
+
+  case 'SAVE_PRINT_SETTINGS':
+    if (!mapExportHasPrintColumns())
+    {
+      trigger_error('Kolumnerna för utskrivna kartor saknas, kör den sista delen av mysql/patches/sportclub_patch_2.8.sql.', E_USER_ERROR);
+    }
+    $rows->print = mapExportValidPrint(isset($input->print) ? $input->print : null);
+    saveSetting($cMAP_EXPORT_PRINT_SETTING, $rows->print, $user_id);
     break;
 
   case 'SAVE_AREA':
@@ -856,7 +1447,7 @@ switch ($input->iType)
     $packageId = mxInt($input, 'packageId');
     $title = mxString($input, 'title', 128);
     $scale = mxInt($input, 'scale');
-    $circleMm = mxFloat($input, 'circleMm', 6);
+    $circleMm = mxFloat($input, 'circleMm', 5);
     if ($title == '')
     {
       trigger_error('Namnet på träningspaketet saknas.', E_USER_ERROR);
@@ -875,6 +1466,14 @@ switch ($input->iType)
                       mxSql(mapExportLayerId(isset($input->layerId) ? $input->layerId : null)), $scale, number_format($circleMm, 2, '.', ''),
                       mxSql(json_encode(mapExportValidPrices(isset($input->prices) ? $input->prices : null))),
                       isset($input->active) && $input->active ? 1 : 0, mxInt($input, 'sortOrder'));
+    // Printed by the club: the price per runner (null = not printed), the days before and the responsible
+    if (mapExportHasPrintColumns())
+    {
+      $print = mapExportValidPrint(isset($input->print) ? $input->print : null);
+      $values .= sprintf(", PRINT_PRICE = %s, PRINT_DAYS = %d, PRINT_EMAIL = %s",
+                         is_null($print['price']) ? 'NULL' : number_format($print['price'], 2, '.', ''), $print['days'],
+                         $print['email'] == '' ? 'NULL' : mxSql($print['email']));
+    }
     if ($packageId > 0)
     {
       if (is_null(mapExportLoadPackage($packageId)))
@@ -956,6 +1555,154 @@ switch ($input->iType)
                               mxInt($course, 'length') > 0 ? mxInt($course, 'length') : 'NULL',
                               mxInt($course, 'climb') > 0 ? mxInt($course, 'climb') : 'NULL',
                               mxSql(json_encode($controls)), min($lngs), min($lats), max($lngs), max($lats), $sortOrder));
+    }
+    $rows->packages = mapExportLoadPackages(true);
+    break;
+
+  case 'SAVE_SVG_COURSES':
+    // The courses of an OCAD file, drawn as SVG in the browser: each part (a new map after each map exchange) with what
+    // is drawn of the course (mercator) and the SVG in meters from the origin
+    $package = mapExportLoadPackage(mxInt($input, 'packageId'));
+    if (is_null($package))
+    {
+      trigger_error('Träningspaketet finns inte.', E_USER_ERROR);
+    }
+    $origin = isset($input->origin) && is_array($input->origin) && count($input->origin) == 2 ? array_map('floatval', $input->origin) : null;
+    if (is_null($origin) || abs($origin[0]) > MAP_EXPORT_HALF_WORLD || abs($origin[1]) > MAP_EXPORT_HALF_WORLD)
+    {
+      trigger_error('Banorna saknar georeferens.', E_USER_ERROR);
+    }
+    if (!isset($input->courses) || !is_array($input->courses) || count($input->courses) == 0 || count($input->courses) > 100)
+    {
+      trigger_error('Välj 1-100 banor.', E_USER_ERROR);
+    }
+    $sortOrder = intval(sqlFirstRow(sprintf("SELECT COALESCE(MAX(SORT_ORDER), 0) AS max_order FROM MAP_PACKAGE_COURSES WHERE PACKAGE_ID = %d",
+                                            $package['packageId']))['max_order']);
+    $rowsToSave = array();
+    foreach ($input->courses as $course)
+    {
+      $name = is_object($course) ? mxString($course, 'name', 128) : '';
+      if ($name == '')
+      {
+        trigger_error('En bana saknar namn.', E_USER_ERROR);
+      }
+      $parts = array();
+      if (isset($course->parts) && is_array($course->parts))
+      {
+        foreach ($course->parts as $part)
+        {
+          $extent = is_object($part) && isset($part->extent) && is_array($part->extent) && count($part->extent) == 4
+            ? array_map('floatval', $part->extent) : null;
+          $svg = is_object($part) && isset($part->svg) ? mapExportValidCourseSvg($part->svg) : null;
+          if (is_null($extent) || $extent[0] >= $extent[2] || $extent[1] >= $extent[3] || abs($extent[0]) > MAP_EXPORT_HALF_WORLD ||
+              abs($extent[2]) > MAP_EXPORT_HALF_WORLD || abs($extent[1]) > MAP_EXPORT_HALF_WORLD || abs($extent[3]) > MAP_EXPORT_HALF_WORLD ||
+              is_null($svg))
+          {
+            trigger_error('Banan ' . $name . ' kunde inte läsas.', E_USER_ERROR);
+          }
+          // The control description of the part: boxes from (0, 0) to (8, rows)
+          $description = null;
+          if (isset($part->description) && is_object($part->description))
+          {
+            $descriptionSvg = isset($part->description->svg) ? mapExportValidCourseSvg($part->description->svg) : null;
+            $descriptionRows = mxInt($part->description, 'rows');
+            if (is_null($descriptionSvg) || $descriptionRows < 1 || $descriptionRows > 200)
+            {
+              trigger_error('Kontrollbeskrivningen av banan ' . $name . ' kunde inte läsas.', E_USER_ERROR);
+            }
+            $description = array('svg' => $descriptionSvg, 'rows' => $descriptionRows);
+          }
+          // The start, the controls and the finish in the order of the course (Google Mercator), for placing the pages
+          $points = array();
+          if (isset($part->points) && is_array($part->points))
+          {
+            foreach (array_slice($part->points, 0, 500) as $point)
+            {
+              if (is_array($point) && count($point) == 2 && is_numeric($point[0]) && is_numeric($point[1]) &&
+                  abs($point[0]) <= MAP_EXPORT_HALF_WORLD && abs($point[1]) <= MAP_EXPORT_HALF_WORLD)
+              {
+                $points[] = array(round(floatval($point[0]), 1), round(floatval($point[1]), 1));
+              }
+            }
+          }
+          $parts[] = array('extent' => $extent, 'svg' => $svg, 'description' => $description, 'points' => $points);
+        }
+      }
+      if (count($parts) == 0 || count($parts) > 20)
+      {
+        trigger_error('Banan ' . $name . ' måste ha 1-20 delar.', E_USER_ERROR);
+      }
+      // courseId: the course replaces an OCAD course of the package with as many parts, which keeps its pages and the
+      // places of its control descriptions in every scale and paper, its white areas, template and advertisements
+      $replaced = null;
+      if (mxInt($course, 'courseId') > 0)
+      {
+        $replaced = mapExportLoadCourse(mxInt($course, 'courseId'));
+        if (is_null($replaced) || $replaced['packageId'] != $package['packageId'] || is_null($replaced['svg']))
+        {
+          trigger_error('Banan som ska ersättas finns inte i träningspaketet.', E_USER_ERROR);
+        }
+        if (count($replaced['svg']['parts']) != count($parts))
+        {
+          trigger_error('Banan ' . $name . ' har ' . count($parts) . ' delar, ' . $replaced['name'] . ' har ' . count($replaced['svg']['parts']) .
+                        '. Den kan inte ersättas, lägg till den som en ny bana.', E_USER_ERROR);
+        }
+        $layouts = isset($replaced['svg']['layouts']) ? $replaced['svg']['layouts'] : array();
+      }
+      else
+      {
+        // How the course is printed in each scale and paper, from the browser
+        $layouts = mapExportValidCourseLayouts(isset($course->layouts) ? $course->layouts : array(), count($parts),
+                                               mapExportPackageScales($package));
+      }
+      if (is_null($layouts))
+      {
+        trigger_error('Sidorna av banan ' . $name . ' kunde inte sparas.', E_USER_ERROR);
+      }
+      // A relay course (forks, leg variations): each map is drawn from the parts with all variants
+      $relay = null;
+      if (isset($course->relay) && !is_null($course->relay))
+      {
+        $relay = mapExportValidRelay($course->relay, count($parts));
+        if (is_null($relay))
+        {
+          trigger_error('Stafetten ' . $name . ' kunde inte läsas.', E_USER_ERROR);
+        }
+      }
+      // A replaced course keeps everything else of its own (white areas, template, ...)
+      $controls = is_null($replaced) ? array() : $replaced['svg'];
+      $controls['origin'] = $origin;
+      $controls['parts'] = $parts;
+      $controls['layouts'] = $layouts;
+      unset($controls['relay']);
+      if (!is_null($relay))
+      {
+        $controls['relay'] = $relay;
+      }
+      $extents = array_column($parts, 'extent');
+      $rowsToSave[] = array($name, mxDifficulty($course), mxInt($course, 'length'), mxInt($course, 'climb'),
+                            json_encode($controls), min(array_column($extents, 0)),
+                            min(array_column($extents, 1)), max(array_column($extents, 2)), max(array_column($extents, 3)),
+                            is_null($replaced) ? 0 : $replaced['courseId']);
+    }
+    foreach ($rowsToSave as $row)
+    {
+      list($name, $difficulty, $length, $climb, $controls, $xmin, $ymin, $xmax, $ymax, $replacedId) = $row;
+      if ($replacedId > 0)
+      {
+        sqlQueryOrError(sprintf("UPDATE MAP_PACKAGE_COURSES SET NAME = %s, DIFFICULTY = %s, COURSE_LENGTH = %s, CLIMB = %s, CONTROLS = %s, " .
+                                "XMIN = %F, YMIN = %F, XMAX = %F, YMAX = %F WHERE COURSE_ID = %d",
+                                mxSql($name), invoiceSqlString($difficulty), $length > 0 ? $length : 'NULL', $climb > 0 ? $climb : 'NULL',
+                                mxSql($controls), mapExportLng($xmin), mapExportLat($ymin), mapExportLng($xmax), mapExportLat($ymax),
+                                $replacedId));
+        continue;
+      }
+      $sortOrder++;
+      sqlQueryOrError(sprintf("INSERT INTO MAP_PACKAGE_COURSES (PACKAGE_ID, NAME, DIFFICULTY, SOURCE_TYPE, COURSE_LENGTH, CLIMB, CONTROLS, " .
+                              "XMIN, YMIN, XMAX, YMAX, SORT_ORDER, COMPLETE, CRE_DATE) VALUES (%d, %s, %s, 'SVG', %s, %s, %s, %F, %F, %F, %F, %d, 1, NOW())",
+                              $package['packageId'], mxSql($name), invoiceSqlString($difficulty), $length > 0 ? $length : 'NULL',
+                              $climb > 0 ? $climb : 'NULL', mxSql($controls), mapExportLng($xmin), mapExportLat($ymin), mapExportLng($xmax),
+                              mapExportLat($ymax), $sortOrder));
     }
     $rows->packages = mapExportLoadPackages(true);
     break;
@@ -1042,6 +1789,8 @@ switch ($input->iType)
     {
       trigger_error('Banan är köpt och kan inte tas bort (den behövs för att göra kartan igen). Dölj träningspaketet i stället.', E_USER_ERROR);
     }
+    // The other courses no longer share their template with it
+    mapExportLeaveLayoutTemplates($course['packageId'], array($course['courseId']));
     sqlQueryOrError(sprintf("DELETE FROM MAP_PACKAGE_COURSES WHERE COURSE_ID = %d", $course['courseId']));
     $rows->packages = mapExportLoadPackages(true);
     break;

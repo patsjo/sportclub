@@ -69,7 +69,12 @@ class MapExportFrame_karlskrona
       'mapHeight' => $height - self::MARGIN - self::BAR_HEIGHT * $f - $y,
       // The copyright to the left of the white edge of the silhouette in the lower right corner (39.1 mm wide)
       'attributionRight' => $width - self::MARGIN - (self::RIGHT_EDGE_WIDTH + 1.5) * $f,
-      'attributionBottom' => $height - self::MARGIN - self::BAR_HEIGHT * $f - 1
+      'attributionBottom' => $height - self::MARGIN - self::BAR_HEIGHT * $f - 1,
+      // The silhouettes with their white edge over the lower corners of the map (left, top, right, bottom)
+      'overMap' => array(
+        array(self::MARGIN, $height - self::MARGIN - 41.42 * $f, self::MARGIN + 37.98 * $f, $height - self::MARGIN),
+        array($width - self::MARGIN - 39.17 * $f, $height - self::MARGIN - 31.38 * $f, $width - self::MARGIN, $height - self::MARGIN)
+      )
     );
   }
 
@@ -137,9 +142,10 @@ class MapExportFrame_karlskrona
     $titleWidth = max(10, $scaleLeft - 4 * $f - $titleX);
     $title = mapExportStrToUpper($iInfo['title']);
     $subtitle = $iInfo['subtitle'];
-    if ($iInfo['cols'] * $iInfo['rows'] > 1)
+    $pageCount = isset($iInfo['pageCount']) ? $iInfo['pageCount'] : $iInfo['cols'] * $iInfo['rows'];
+    if ($pageCount > 1)
     {
-      $subtitle .= ($subtitle == '' ? '' : ' · ') . 'Sida ' . ($iInfo['pageIndex'] + 1) . ' av ' . ($iInfo['cols'] * $iInfo['rows']);
+      $subtitle .= ($subtitle == '' ? '' : ' · ') . 'Sida ' . ($iInfo['pageIndex'] + 1) . ' av ' . $pageCount;
     }
     $subtitle = mapExportStrToUpper($subtitle);
     // One line a little smaller when it is long, two lines when it still doesn't fit

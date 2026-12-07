@@ -72,7 +72,13 @@ export interface IInvoiceProps {
   breakMonthDay: string;
   daysToDueDate: number;
   account?: string;
-  accountType?: 'Bankgiro' | 'PlusGirot' | 'IBAN';
+  accountType?: 'Bankgiro' | 'PlusGirot';
+  /** For payments from abroad, shown on the invoices when set: the IBAN of the account, e.g. "SE35 5000 0000 0549 1000 0003" */
+  iban?: string;
+  /** For payments from abroad, shown on the invoices when set: the BIC/SWIFT code of the bank, e.g. "SWEDSESS" */
+  bic?: string;
+  /** The name of the bank, shown with the IBAN and BIC/SWIFT, e.g. "Swedbank" */
+  bankName?: string;
   swishNumber?: string;
   message?: string;
   taxPercentage?: number;

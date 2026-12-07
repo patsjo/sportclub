@@ -28,7 +28,14 @@ SET FOREIGN_KEY_CHECKS = 1;
 -- #                   lng/lat) or PNG (a georeferenced PNG #
 -- #                   in Google Mercator, IMAGE_LEFT/TOP   #
 -- #                   the upper left corner, OVERVIEW a    #
--- #                   small image for the preview).        #
+-- #                   small image for the preview) or SVG  #
+-- #                   (an OCAD course, CONTROLS as JSON    #
+-- #                   with the origin in Google Mercator   #
+-- #                   and the parts, a new map after each  #
+-- #                   map exchange, with their extent,     #
+-- #                   SVG in meters from the origin and    #
+-- #                   control description, and the layouts #
+-- #                   (scale, paper, orientation, pages)). #
 -- # MAP_PACKAGE_COURSE_IMAGES  the PNG in pieces of at     #
 -- #                   most 1024 x 1024 pixels (X0, Y0 the  #
 -- #                   pixel of the upper left corner).     #
@@ -47,7 +54,7 @@ CREATE TABLE IF NOT EXISTS MAP_PACKAGES
     DESCRIPTION VARCHAR(1024) DEFAULT NULL,
     LAYER_ID VARCHAR(64) DEFAULT NULL,
     MAP_SCALE INT UNSIGNED NOT NULL DEFAULT 10000,
-    CIRCLE_MM DECIMAL(4,2) NOT NULL DEFAULT 6.00,
+    CIRCLE_MM DECIMAL(4,2) NOT NULL DEFAULT 5.00,
     PRICES TEXT NOT NULL,
     ACTIVE TINYINT(1) NOT NULL DEFAULT 1,
     SORT_ORDER INT NOT NULL DEFAULT 0,
@@ -173,4 +180,104 @@ CREATE TABLE IF NOT EXISTS MAP_AREAS
     MOD_DATE DATETIME NOT NULL,
     PRIMARY KEY (AREA_ID),
     INDEX IDX_MAP_AREAS_LAYER (LAYER_ID, MAP_YEAR)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ##########################################################
+-- # The economy responsible changes the amount of an       #
+-- # invoice, the old and new amount in the history (see    #
+-- # invoiceTables.sql). When the patch was run before this #
+-- # was added, run only this part.                         #
+-- ##########################################################
+
+ALTER TABLE INVOICE_HISTORY
+    ADD COLUMN OLD_AMOUNT DECIMAL(10,2) DEFAULT NULL AFTER NEW_PAID_AMOUNT,
+    ADD COLUMN NEW_AMOUNT DECIMAL(10,2) DEFAULT NULL AFTER OLD_AMOUNT;
+
+-- ##########################################################
+-- # MAP_ADS   the advertisements of the club (PNG or JPEG, #
+-- #           at most 5 MB), the admin drags them to the   #
+-- #           pages of the OCAD courses (the layouts in    #
+-- #           MAP_PACKAGE_COURSES.CONTROLS have their      #
+-- #           AD_ID, place, size and rotation)             #
+-- ##########################################################
+
+CREATE TABLE IF NOT EXISTS MAP_ADS
+(
+    AD_ID INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    TITLE VARCHAR(128) NOT NULL,
+    MIME VARCHAR(16) NOT NULL,
+    WIDTH INT UNSIGNED NOT NULL,
+    HEIGHT INT UNSIGNED NOT NULL,
+    IMAGE MEDIUMBLOB NOT NULL,
+    CRE_DATE DATETIME NOT NULL,
+    PRIMARY KEY (AD_ID)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ##########################################################
+-- # The map paid with an invoice: the invoice is mailed to #
+-- # INVOICE_EMAIL, the admin marks it paid and mails the   #
+-- # download link (see mapExportTables.sql). When the      #
+-- # patch was run before this was added, run only this     #
+-- # part.                                                  #
+-- ##########################################################
+
+ALTER TABLE MAP_ORDERS
+    ADD COLUMN PAYMENT_METHOD VARCHAR(10) NOT NULL DEFAULT 'SWISH' AFTER OAUTH_ID,
+    ADD COLUMN INVOICE_EMAIL VARCHAR(128) DEFAULT NULL AFTER PAYMENT_METHOD,
+    ADD COLUMN INVOICE_DUE_DATE DATE DEFAULT NULL AFTER INVOICE_EMAIL,
+    ADD COLUMN INVOICE_SENT_DATE DATETIME DEFAULT NULL AFTER INVOICE_DUE_DATE,
+    ADD COLUMN LINK_SENT_DATE DATETIME DEFAULT NULL AFTER INVOICE_SENT_DATE,
+    ADD INDEX IDX_MAP_ORDERS_INVOICE (PAYMENT_METHOD, STATUS),
+    ADD INDEX IDX_MAP_ORDERS_INVOICE_EMAIL (INVOICE_EMAIL, CRE_DATE);
+
+-- ##########################################################
+-- # The map printed by the club (DELIVERY PRINT): the      #
+-- # price per runner, the days before the training and the #
+-- # responsible of each package (the map without a course  #
+-- # has them in the setting MAP_EXPORT_PRINT), the date,   #
+-- # the contact and the mail to the responsible of the     #
+-- # order (see mapExportTables.sql). When the patch was    #
+-- # run before this was added, run only this part.         #
+-- ##########################################################
+
+ALTER TABLE MAP_PACKAGES
+    ADD COLUMN PRINT_PRICE DECIMAL(10,2) DEFAULT NULL AFTER PRICES,
+    ADD COLUMN PRINT_DAYS INT UNSIGNED NOT NULL DEFAULT 7 AFTER PRINT_PRICE,
+    ADD COLUMN PRINT_EMAIL VARCHAR(128) DEFAULT NULL AFTER PRINT_DAYS;
+
+ALTER TABLE MAP_ORDERS
+    ADD COLUMN DELIVERY VARCHAR(10) NOT NULL DEFAULT 'PDF' AFTER LINK_SENT_DATE,
+    ADD COLUMN PRINT_DATE DATE DEFAULT NULL AFTER DELIVERY,
+    ADD COLUMN PRINT_NAME VARCHAR(100) DEFAULT NULL AFTER PRINT_DATE,
+    ADD COLUMN PRINT_PHONE VARCHAR(32) DEFAULT NULL AFTER PRINT_NAME,
+    ADD COLUMN PRINT_MESSAGE VARCHAR(1000) DEFAULT NULL AFTER PRINT_PHONE,
+    ADD COLUMN PRINT_EMAIL VARCHAR(128) DEFAULT NULL AFTER PRINT_MESSAGE,
+    ADD COLUMN PRINT_TOKEN CHAR(32) DEFAULT NULL AFTER PRINT_EMAIL,
+    ADD COLUMN PRINT_MAIL_TEXT TEXT DEFAULT NULL AFTER PRINT_TOKEN,
+    ADD COLUMN PRINT_MAIL_SENT_DATE DATETIME DEFAULT NULL AFTER PRINT_MAIL_TEXT,
+    ADD INDEX IDX_MAP_ORDERS_PRINT (DELIVERY, PRINT_DATE);
+
+-- ##########################################################
+-- # The status of a printed map (PRINT_STATUS: ORDERED,    #
+-- # PAID, PRINTED or DELIVERED), set by the admin, and     #
+-- # every change of it by whom (MAP_ORDER_HISTORY, see     #
+-- # mapExportTables.sql). When the patch was run before    #
+-- # this was added, run only this part.                    #
+-- ##########################################################
+
+ALTER TABLE MAP_ORDERS
+    ADD COLUMN PRINT_STATUS VARCHAR(10) DEFAULT NULL AFTER PRINT_MAIL_SENT_DATE;
+
+CREATE TABLE IF NOT EXISTS MAP_ORDER_HISTORY
+(
+    HISTORY_ID INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    ORDER_ID INT UNSIGNED NOT NULL,
+    OLD_STATUS VARCHAR(10) DEFAULT NULL,
+    NEW_STATUS VARCHAR(10) NOT NULL,
+    CHANGED_BY_USER_ID INT UNSIGNED DEFAULT NULL,
+    CRE_DATE DATETIME NOT NULL,
+    PRIMARY KEY (HISTORY_ID),
+    INDEX IDX_MAP_ORDER_HISTORY_ORDER (ORDER_ID),
+    CONSTRAINT FK_MAP_ORDER_HISTORY_ORDER FOREIGN KEY (ORDER_ID)
+    REFERENCES MAP_ORDERS(ORDER_ID) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

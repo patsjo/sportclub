@@ -5,6 +5,7 @@ import {
   Card,
   Col,
   Form,
+  Grid,
   Input,
   InputNumber,
   message,
@@ -27,18 +28,17 @@ import { Fill, Stroke, Style, Text } from 'ol/style';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { styled } from 'styled-components';
-import { IMapArea, IMapPrices, IMapYearSettings, mapExportNewMinPercent } from '../../models/mapExportModel';
+import { IMapArea, IMapYearSettings } from '../../models/mapExportModel';
 import { IMapTileLayerProps } from '../../models/mobxClubModel';
 import { errorText } from '../invoices/invoiceHelper';
 import { drawnYearsText, latOf, lngOf, mercatorX, mercatorY, yearColor } from './mapExportHelper';
-import PricesTable from './PricesTable';
 
 const MapDiv = styled.div`
   width: 100%;
   /* dvh is the visible height on a phone (vh includes the area behind the browser bars), vh is the fallback */
-  height: 55vh;
-  height: 55dvh;
-  min-height: 300px;
+  height: 45vh;
+  height: 45dvh;
+  min-height: 260px;
   border: 1px solid #d9d9d9;
   border-radius: 6px;
   overflow: hidden;
@@ -56,14 +56,12 @@ interface IMapAreasAdminProps {
   /** The table MAP_AREAS is in the database */
   areasTable: boolean;
   areas: IMapArea[];
+  /** The saved club in the copyright */
   yearSettings: IMapYearSettings;
   /** The club in the copyright when none is given */
   defaultClubName: string;
-  /** The prices of the map, what is sold */
-  prices: IMapPrices;
   post: <T>(values: Record<string, unknown>) => Promise<T | undefined>;
   onAreas: (areas: IMapArea[]) => void;
-  onYearSettings: (settings: IMapYearSettings) => void;
 }
 
 const ringOf = (polygon: [number, number][]) => {
@@ -77,8 +75,8 @@ const polygonOf = (feature: Feature<Polygon>): [number, number][] => {
 };
 
 /**
- * The areas of the maps with the year they are drawn, drawn in the map (they may overlap, the newest year counts),
- * and the club in the copyright, the break year and the prices of the older maps
+ * The areas of the maps with the year they are drawn, drawn in the map (they may overlap, the newest year counts). The
+ * club in the copyright and the break year are on the tab Prices (YearSettingsAdmin).
  */
 const MapAreasAdmin = ({
   layers,
@@ -86,10 +84,8 @@ const MapAreasAdmin = ({
   areas,
   yearSettings,
   defaultClubName,
-  prices,
   post,
-  onAreas,
-  onYearSettings
+  onAreas
 }: IMapAreasAdminProps) => {
   const { t } = useTranslation();
   const [messageApi, contextHolder] = message.useMessage();
@@ -100,10 +96,37 @@ const MapAreasAdmin = ({
   const [drawing, setDrawing] = useState(false);
   const [editing, setEditing] = useState<IEditArea>();
   const [saving, setSaving] = useState(false);
-  const [settings, setSettings] = useState<IMapYearSettings>(yearSettings);
   const mapRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [listHeight, setListHeight] = useState<number>();
+  const [mapHeight, setMapHeight] = useState<number>();
+  // Map and list side by side: the map fills the window down to its bottom. On a phone the map keeps its height (45%
+  // of the window), so the page can be scrolled past it.
+  const sideBySide = !!Grid.useBreakpoint().lg;
+  useEffect(() => {
+    const element = mapRef.current;
+    if (!sideBySide || !element) {
+      setMapHeight(undefined);
+      return;
+    }
+    const measure = () => {
+      // Not shown (another tab)
+      if (!element.offsetParent) return;
+      // From the top of the page, the same also when the page is scrolled
+      const top = element.getBoundingClientRect().top + window.scrollY;
+      const next = Math.max(300, Math.floor(window.innerHeight - top - 16));
+      setMapHeight(current => (current === next ? current : next));
+    };
+    // What is above changes (e.g. the alert), and so does the window, also when the tab is shown
+    const observer = new ResizeObserver(measure);
+    observer.observe(document.body);
+    observer.observe(element);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [sideBySide]);
   // The list (with the edit form above it) is as high as the map, its header stays and only the rows scroll
   useEffect(() => {
     const map = mapRef.current;
@@ -162,6 +185,11 @@ const MapAreasAdmin = ({
     map.setTarget(mapRef.current ?? undefined);
     return () => map.setTarget(undefined);
   }, [map]);
+
+  // The map element got a new height
+  useEffect(() => {
+    map.updateSize();
+  }, [map, mapHeight]);
 
   // The chosen map over OpenStreetMap
   useEffect(() => {
@@ -320,21 +348,8 @@ const MapAreasAdmin = ({
       })
       .catch(failed);
 
-  const saveSettings = () => {
-    setSaving(true);
-    post<{ yearSettings: IMapYearSettings }>({ ...settings, iType: 'SAVE_YEAR_SETTINGS' })
-      .then(response => {
-        if (response) {
-          setSettings(response.yearSettings);
-          onYearSettings(response.yearSettings);
-        }
-        messageApi.success(t('mapExport.Saved'));
-      })
-      .catch(failed)
-      .finally(() => setSaving(false));
-  };
-
-  const club = settings.clubName.trim() || defaultClubName;
+  // The saved club in the copyright (set on the tab Prices)
+  const club = yearSettings.clubName.trim() || defaultClubName;
   // What the buyers see in the first step
   const buyersSee = layers
     .map(l => {
@@ -381,7 +396,7 @@ const MapAreasAdmin = ({
       </Space>
       <Row gutter={[16, 12]}>
         <Col xs={24} lg={16}>
-          <MapDiv ref={mapRef} />
+          <MapDiv ref={mapRef} style={mapHeight ? { height: mapHeight } : undefined} />
         </Col>
         <Col ref={listRef} xs={24} lg={8}>
           {editing ? (
@@ -477,48 +492,6 @@ const MapAreasAdmin = ({
           />
         </Col>
       </Row>
-      <Typography.Title level={5} style={{ marginTop: 16, marginBottom: 0 }}>
-        {t('mapExport.CopyrightAndBreakYear')}
-      </Typography.Title>
-      <Form layout="vertical" style={{ maxWidth: 640 }}>
-        <Form.Item label={t('mapExport.CopyrightClub')} extra={t('mapExport.CopyrightClubInfo', { club: club || '…' })}>
-          <Input
-            value={settings.clubName}
-            maxLength={64}
-            placeholder={defaultClubName}
-            onChange={e => setSettings({ ...settings, clubName: e.target.value })}
-          />
-        </Form.Item>
-        <Form.Item
-          label={t('mapExport.BreakYear')}
-          extra={t('mapExport.BreakYearInfo', { percent: mapExportNewMinPercent })}
-        >
-          <InputNumber
-            min={1900}
-            max={2100}
-            value={settings.breakYear}
-            style={{ width: 120 }}
-            onChange={breakYear =>
-              setSettings({ ...settings, breakYear: breakYear === null ? null : Number(breakYear) })
-            }
-          />
-        </Form.Item>
-        {settings.breakYear ? (
-          <Form.Item
-            label={t('mapExport.OldPrices', { year: settings.breakYear })}
-            extra={t('mapExport.OldPricesInfo')}
-          >
-            <PricesTable
-              value={settings.oldPrices}
-              soldAs={prices}
-              onChange={oldPrices => setSettings({ ...settings, oldPrices })}
-            />
-          </Form.Item>
-        ) : null}
-        <Button type="primary" loading={saving} onClick={saveSettings}>
-          {t('common.Save')}
-        </Button>
-      </Form>
     </Space>
   );
 };

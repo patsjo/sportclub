@@ -428,9 +428,38 @@ function GetSessionInfo()
     $row = sqlFirstRow("SELECT COUNT(*) AS number_of, MIN(cre_date) AS oldest_date FROM user_access_requests WHERE status = 'PENDING'");
     $info->pendingAccessRequests = is_null($row) ? 0 : intval($row['number_of']);
     $info->oldestAccessRequestDate = is_null($row) ? null : $row['oldest_date'];
+    $mapInvoices = unpaidMapInvoices();
+    $info->unpaidMapInvoices = $mapInvoices->count;
+    $info->firstMapInvoiceDueDate = $mapInvoices->firstDueDate;
   }
   $info->myPendingAccessRequests = myPendingAccessRequests($user_id, $oauth_id);
   return $info;
+}
+
+// The maps ordered with an invoice that aren't paid yet (see mapExport) and the first due date, 0 when the map
+// export or its invoice columns are missing, so the login still works
+function unpaidMapInvoices()
+{
+  $counts = new stdClass();
+  $counts->count = 0;
+  $counts->firstDueDate = null;
+  try
+  {
+    $result = \db\mysql_query("SELECT COUNT(*) AS number_of, MIN(INVOICE_DUE_DATE) AS first_due_date FROM MAP_ORDERS " .
+                              "WHERE PAYMENT_METHOD = 'INVOICE' AND STATUS = 'UNPAID'");
+    if ($result)
+    {
+      $row = \db\mysql_fetch_assoc($result);
+      $counts->count = intval($row['number_of']);
+      $counts->firstDueDate = $row['first_due_date'];
+      \db\mysql_free_result($result);
+    }
+  }
+  catch (\Throwable $e)
+  {
+    // The table or the columns are missing
+  }
+  return $counts;
 }
 
 // The number of the user's (or the guest's) own pending access requests, the same ones as under "My requests",

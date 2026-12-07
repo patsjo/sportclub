@@ -26,6 +26,7 @@ import { useLoginMenuItem } from '../login/useLoginMenuItem';
 import MaterialIcon from '../materialIcon/MaterialIcon';
 import MyPagesBadge from '../badges/MyPagesBadge';
 import InvoicesBadge from '../invoices/InvoicesBadge';
+import MapInvoicesBadge from '../mapExport/MapInvoicesBadge';
 import { getMenuItem } from './MenuItem';
 import { useModuleSubMenu } from './moduleSubMenus/useModuleSubMenu';
 
@@ -276,7 +277,7 @@ const DrawerRightMenu = observer(() => {
                 getMenuItem(
                   'menuItem#mapExportAdmin',
                   <ShopOutlined style={{ verticalAlign: 'middle', fontSize: 18 }} />,
-                  t('mapExport.Admin'),
+                  <MapInvoicesBadge offset={[13, 0]}>{t('mapExport.Admin')}</MapInvoicesBadge>,
                   () => globalStateModel.setDashboard(navigate, '/admin/mapexport'),
                   true
                 )

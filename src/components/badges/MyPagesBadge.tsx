@@ -1,6 +1,7 @@
 import { observer } from 'mobx-react';
 import { ReactNode } from 'react';
 import { useInvoicesAlert } from '../invoices/InvoicesBadge';
+import { useMapInvoicesAlert } from '../mapExport/MapInvoicesBadge';
 import { useAccessRequestsAlert } from '../users/AccessRequestsBadge';
 import AlertBadge, { combineAlerts } from './AlertBadge';
 
@@ -14,8 +15,9 @@ interface IMyPagesBadgeProps {
 const MyPagesBadge = observer(({ children, offset }: IMyPagesBadgeProps) => {
   const invoices = useInvoicesAlert();
   const accessRequests = useAccessRequestsAlert();
+  const mapInvoices = useMapInvoicesAlert();
   return (
-    <AlertBadge alert={combineAlerts([invoices, accessRequests])} offset={offset}>
+    <AlertBadge alert={combineAlerts([invoices, accessRequests, mapInvoices])} offset={offset}>
       {children}
     </AlertBadge>
   );

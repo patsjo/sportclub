@@ -2,13 +2,15 @@
 
 import { DifficultyTypes, difficultiesArray } from '../utils/resultConstants';
 import { IExtentProps } from './mobxClubModel';
+import type { IRelayStructure, RelayMap } from '../components/mapExport/ocad/relay';
 
 export type MapPaper = 'A4' | 'A3';
 export type MapOrientation = 'PORTRAIT' | 'LANDSCAPE';
 export type MapQuality = 'BASE' | 'GOOD';
 /** The difficulties (colours) of the results */
 export type CourseDifficulty = DifficultyTypes;
-export type CourseSourceType = 'XML' | 'PNG';
+/** IOF XML, a georeferenced PNG, or an OCAD course drawn as SVG */
+export type CourseSourceType = 'XML' | 'PNG' | 'SVG';
 export type CourseControlType = 'START' | 'CONTROL' | 'FINISH' | 'CROSSING';
 /** ADMIN: taken by an administrator, nothing paid */
 export type MapOrderStatus = 'UNPAID' | 'PAID' | 'FREE' | 'ADMIN';
@@ -79,6 +81,123 @@ export interface ICourseControl {
   lat: number;
 }
 
+/**
+ * How much a control description or an advertisement is moved (mm), made larger (times) and turned (degrees) in a frame
+ * of the club, compared with where it is placed (without a frame)
+ */
+export interface IFrameShift {
+  dx: number;
+  dy: number;
+  scale?: number;
+  rotation?: number;
+}
+
+/**
+ * The control description on a page: the upper left corner of its white edge (mm from the upper left corner of the map),
+ * the height of a row (mm), the rows in each column (all in one column when missing, at most 4 columns) and how much it
+ * is moved in each frame of the club (the id of the frame)
+ */
+export interface ICourseDescriptionPlace {
+  x: number;
+  y: number;
+  rowMm: number;
+  rowsPerColumn?: number;
+  frames?: Record<string, IFrameShift>;
+}
+
+/**
+ * An advertisement on a page: its middle (mm from the upper left corner of the map), width (mm, the height from the
+ * picture), turned clockwise (degrees), and how much it is moved, larger and turned in each frame of the club
+ */
+export interface ICoursePageAd {
+  adId: number;
+  x: number;
+  y: number;
+  width: number;
+  rotation: number;
+  frames?: Record<string, IFrameShift>;
+  /** Only on the page in this frame (dragged to the page shown in it), missing: in all frames */
+  onlyFrame?: string;
+  /** Removed from the page in these frames (shown in them), it stays in the others */
+  hiddenFrames?: string[];
+  /** In a shared template: moved, larger and turned for a course (course id, mm and degrees as in a frame) */
+  courses?: Record<string, IFrameShift>;
+  /** In a shared template: only on the page of this course (course id) */
+  onlyCourse?: number;
+  /** In a shared template: removed from the page of these courses (course ids) */
+  hiddenCourses?: number[];
+  /**
+   * The outside of the logo of the picture (its convex hull, corners in parts of its width and height, y down), the
+   * white under it follows it (adOutline.ts). Found from the picture in the browser and saved with the page. Missing:
+   * the white is the whole picture.
+   */
+  outline?: number[][];
+}
+
+/** An advertisement picture in the library of the club (PNG or JPEG), its size in pixels */
+export interface IMapAd {
+  adId: number;
+  title: string;
+  /** The size in pixels, of an SVG its viewBox with the longer side 1000 */
+  width: number;
+  height: number;
+  /** image/svg+xml, image/png or image/jpeg (missing from an older server) */
+  mime?: string;
+}
+
+/** A page of a course: its middle in Google Mercator, the part of the course (map exchanges) on it */
+export interface ICoursePrintPage {
+  part: number;
+  /** The page can be turned, else the orientation of the layout */
+  orientation?: MapOrientation;
+  x: number;
+  y: number;
+  /** Where the control description of the part is on the page, null when the page has none */
+  description: ICourseDescriptionPlace | null;
+  /** The advertisements on the page */
+  ads?: ICoursePageAd[];
+  /**
+   * Holes in the frame, per frame id: polygons with the corners in mm from the upper left corner of the paper (what is
+   * under the frame is seen there)
+   */
+  frameCuts?: Record<string, number[][][]>;
+  /** In a shared template: the page moved for a course (course id => Mercator meters) */
+  courseShifts?: Record<string, { dx: number; dy: number }>;
+  /**
+   * In a shared template: the control description of each course on the page (course id), null when the course has
+   * none there (description is not used)
+   */
+  descriptions?: Record<string, ICourseDescriptionPlace | null>;
+}
+
+/**
+ * A white area of a course, on all its pages in all scales: over the map, under the course. Its corners in Google
+ * Mercator, moved in each frame of the club (Mercator meters).
+ */
+export interface ICourseWhiteArea {
+  points: number[][];
+  frames?: Record<string, IFrameShift>;
+}
+
+/**
+ * The pages some OCAD courses of a package share (the same pages, advertisements, control description sizes, scales,
+ * papers and white areas), with the changes of each course in the pages. Each course is saved with its own layouts
+ * made from it.
+ */
+export interface ICourseLayoutTemplate {
+  courseIds: number[];
+  layouts: ICoursePrintLayout[];
+  whiteAreas: ICourseWhiteArea[];
+}
+
+/** How a course is printed in a scale on a paper, the pages as the admin has placed them (OCAD courses) */
+export interface ICoursePrintLayout {
+  scale: number;
+  paper: MapPaper;
+  orientation: MapOrientation;
+  pages: ICoursePrintPage[];
+}
+
 export interface IMapCourse {
   courseId: number;
   packageId: number;
@@ -93,6 +212,16 @@ export interface IMapCourse {
   image: { left: number; top: number; pixelSize: number; width: number; height: number } | null;
   /** Lng/lat */
   extent: IExtentProps | null;
+  /** The parts of the course, a new map after each map exchange (OCAD) */
+  parts?: number;
+  /** The scales and papers the course is sold in, with the pages (OCAD), empty when the server fits the pages */
+  layouts?: ICoursePrintLayout[];
+  /** White areas over the map on all pages (OCAD) */
+  whiteAreas?: ICourseWhiteArea[];
+  /** The template the course shares with other courses of the package (only for the admin) */
+  layoutTemplate?: ICourseLayoutTemplate | null;
+  /** A relay course (OCAD, forks and leg variations): the legs and the forks, the buyer chooses the teams and legs */
+  relay?: IRelayStructure | null;
   sortOrder: number;
   /** A PNG that is still being uploaded is not complete */
   complete: boolean;
@@ -113,6 +242,8 @@ export interface IMapPackage {
   courses: IMapCourse[];
   /** The years of the maps under the courses (CONFIG, null when no area is there) */
   years?: IMapYears | null;
+  /** Printed by the club (null = not printed, missing from an older server), the email only for the administrator */
+  print?: IMapPrintSettings | null;
 }
 
 export interface IMapLayout {
@@ -122,14 +253,28 @@ export interface IMapLayout {
   orientation: MapOrientation;
   pageWidth: number;
   pageHeight: number;
+  /** Where the map is on the page (mm from the upper left corner, missing from an older server) */
+  mapX?: number;
+  mapY?: number;
   /** The map on the page (mm), the frame decides */
   mapWidth: number;
   mapHeight: number;
+  /**
+   * What the control description of a course must not cover: the copyright and what the frame draws over the map,
+   * rectangles (left, top, right, bottom) in mm from the upper left corner of the map (missing from an older server)
+   */
+  reserved?: [number, number, number, number][];
 }
 
 export interface IMapExportConfigResponse {
   swishEnabled: boolean;
   isAdmin: boolean;
+  /** The map can be paid with an invoice (missing from an older server) */
+  invoiceEnabled?: boolean;
+  /** Somebody is logged in (a user, Google/Facebook or a guest), needed for an invoice */
+  loggedIn?: boolean;
+  /** The email address of the person who is logged in, '' when unknown */
+  buyerEmail?: string;
   /** At most this many pages across and down */
   maxCols: number;
   maxRows: number;
@@ -159,6 +304,8 @@ export interface IMapExportConfigResponse {
   mapYears?: IMapLayerYears[];
   /** The prices of the older maps, null = one price for all */
   oldPrices?: IMapOldPrices | null;
+  /** The map without a course printed by the club (null = not printed, missing from an older server) */
+  print?: IMapPrintSettings | null;
 }
 
 /**
@@ -201,10 +348,13 @@ export interface IMapOrderItemRequest {
   lat?: number;
   cols?: number;
   rows?: number;
+  /** A relay course: the number of maps (teams × legs) */
   copies: number;
   mapTitle: string;
   /** The id of the frame, the frame of the server when it is missing */
   frame?: string;
+  /** A relay course: the map of each team on each leg (team, leg, variant code), one print each */
+  relay?: { maps: RelayMap[] };
 }
 
 /** What is bought, the server checks it and calculates the price */
@@ -213,7 +363,31 @@ export interface IMapOrderRequest {
   quality: MapQuality;
   /** OpenStreetMap where the orienteering map isn't drawn, the same for all items */
   osm?: boolean;
+  /** Printed by the club (the copies are the runners), or a PDF of the buyer */
+  delivery?: MapDelivery;
   items: IMapOrderItemRequest[];
+}
+
+/** A PDF the buyer prints, or maps printed by the club */
+export type MapDelivery = 'PDF' | 'PRINT';
+
+/**
+ * The maps printed by the club: the price per runner (all the pages of the map or the course, null = not printed), the
+ * days before the training it must be ordered and the responsible who gets a mail of each order (only for the
+ * administrator, the buyers see a price and the days)
+ */
+export interface IMapPrintSettings {
+  price: number | null;
+  days: number;
+  email?: string;
+}
+
+/** The order of printed maps: the date of the training, who fetches them and a message to the responsible */
+export interface IMapPrintInfo {
+  date: string;
+  name: string;
+  phone: string;
+  message: string;
 }
 
 /** An item as the server has checked it */
@@ -252,6 +426,8 @@ export interface IMapPreviewItem {
   landscape: boolean;
   /** SVG of each page */
   pages: string[];
+  /** Each page, a page of a course can be turned (missing from an older server) */
+  pageLandscape?: boolean[];
 }
 
 export interface IMapPreviewResponse {
@@ -302,10 +478,56 @@ export interface IMapOrderStatus {
   /** The reference of the payment at Swish */
   paymentReference: string | null;
   creDate: string;
+  /** Paid with Swish or an invoice (missing from an older server) */
+  paymentMethod?: MapPaymentMethod;
+  /** An invoice: where it is sent, its due date (YYYY-MM-DD) and when it was sent */
+  invoiceEmail?: string | null;
+  invoiceDueDate?: string | null;
+  invoiceSentDate?: string | null;
+  /** Printed by the club (missing from an older server), the date of the training */
+  delivery?: MapDelivery;
+  printDate?: string | null;
+  /** The PDFs can be downloaded (not by the buyer of printed maps, the responsible can with the link of the mail) */
+  downloadable?: boolean;
   items: IMapOrderItemStatus[];
 }
 
+export type MapPaymentMethod = 'SWISH' | 'INVOICE';
+
+/** A map ordered with an invoice, for the administrator (INVOICE_ORDERS) */
+export interface IMapInvoiceOrder extends IMapAdminOrder {
+  paymentMethod: MapPaymentMethod;
+  invoiceEmail: string | null;
+  invoiceDueDate: string | null;
+  /** When the invoice was mailed, null when the browser of the buyer couldn't send it */
+  invoiceSentDate: string | null;
+  /** When the link to download the maps was mailed */
+  linkSentDate: string | null;
+  /** The name of the user or Google/Facebook account */
+  buyerName: string;
+  /** Printed by the club: how far it has come (missing from an older server), null when it isn't printed */
+  printStatus?: MapPrintStatus | null;
+}
+
+/** A map printed by the club: ordered, paid, printed and delivered */
+export const mapPrintStatuses = ['ORDERED', 'PAID', 'PRINTED', 'DELIVERED'] as const;
+export type MapPrintStatus = (typeof mapPrintStatuses)[number];
+
+/** A change of the status of a printed map (PRINT_HISTORY) */
+export interface IMapPrintHistory {
+  /** null: the order was made */
+  oldStatus: MapPrintStatus | null;
+  newStatus: MapPrintStatus;
+  /** The name of the user, null: by itself (the buyer, or paid with Swish) */
+  changedBy: string | null;
+  date: string;
+}
+
 export interface IMapExportAdminResponse {
+  /** The maps ordered with an invoice can be handled (missing from an older server) */
+  invoiceOrders?: boolean;
+  /** The map without a course printed by the club, null without the columns (missing from an older server) */
+  print?: IMapPrintSettings | null;
   prices: IMapPrices;
   layerIds: string[];
   packages: IMapPackage[];
@@ -316,6 +538,21 @@ export interface IMapExportAdminResponse {
   yearSettings?: IMapYearSettings;
   /** The club in the copyright when clubName is '' (cMAP_EXPORT_TITLE) */
   defaultClubName?: string;
+  /** The map on the page in the frame of the club, where the pages of the OCAD courses are placed */
+  layouts?: IMapLayout[];
+  maxCols?: number;
+  maxRows?: number;
+  overlapMm?: number;
+}
+
+/** The parts of an OCAD course (COURSE_SVG), see IOcadCoursePart */
+export interface IMapCourseSvg {
+  origin: [number, number];
+  parts: {
+    extent: [number, number, number, number];
+    svg: string;
+    description: { svg: string; rows: number } | null;
+  }[];
 }
 
 export interface IMapAdminOrder {
@@ -336,6 +573,14 @@ export interface IMapAdminOrder {
   payerAlias: string | null;
   downloads: number;
   lastDownloadDate: string | null;
+  /** Printed by the club (missing from an older server): the date, who fetches them and the message */
+  delivery?: MapDelivery;
+  printDate?: string | null;
+  printName?: string | null;
+  printPhone?: string | null;
+  printMessage?: string | null;
+  /** When the responsible got the mail of the order */
+  printMailSentDate?: string | null;
   creDate: string;
   /** Each a PDF */
   items: { title: string; pages: number }[];

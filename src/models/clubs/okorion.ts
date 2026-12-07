@@ -330,6 +330,8 @@ const okorion: IMobxClubModelProps = {
     daysToDueDate: 30,
     account: '916-0219',
     accountType: 'Bankgiro',
+    iban: undefined,
+    bic: 'SWEDSESS',
     swishNumber: '123-198 58 37',
     message: 'Tävlingsavgift, {name}',
     url: 'https://okorion.com/invoices/invoices.php',

@@ -75,22 +75,14 @@ describe('bankQr', () => {
     });
   });
 
-  it('escapes non-ASCII and formats IBAN and PlusGirot', () => {
-    const iban = bankQr(
-      'IBAN',
-      'se45 5000 0000 0583 9825 7466',
-      { name: 'Värend GN', organisationNumber: '' },
-      invoice
-    );
-    expect(iban.value).toContain('V\\u00e4rend');
-    const parsed = JSON.parse(iban.value);
+  it('escapes non-ASCII and has PlusGirot', () => {
+    const plusGirot = bankQr('PlusGirot', ' 12 34 56-7 ', { name: 'Värend GN', organisationNumber: '' }, invoice);
+    expect(plusGirot.value).toContain('V\\u00e4rend');
+    const parsed = JSON.parse(plusGirot.value);
     expect(parsed.nme).toBe('Värend GN');
-    expect(parsed.pt).toBe('IBAN');
-    expect(parsed.acc).toBe('SE4550000000058398257466');
+    expect(parsed.pt).toBe('PG');
+    expect(parsed.acc).toBe('12 34 56-7');
     expect(parsed.cid).toBeUndefined();
-    expect(iban.account).toBe('SE45 5000 0000 0583 9825 7466');
-    const plusGirot = bankQr('PlusGirot', '12 34 56-7', clubInfo, invoice);
-    expect(JSON.parse(plusGirot.value).pt).toBe('PG');
     expect(plusGirot.account).toBe('12 34 56-7');
   });
 });

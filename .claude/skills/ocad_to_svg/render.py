@@ -5,6 +5,7 @@ from collections import defaultdict
 
 import numpy as np
 
+import overprint
 from geo import Geo
 from geom import (PL, intersect_ranges, line_pattern, offset, pieces_points, point_in_poly_many,
                   dist_to_rings, split_parts, subpath)
@@ -148,7 +149,8 @@ class Canvas:
             items = self.items.get(col.number)
             if not items:
                 continue
-            attrs = ' id="col%d" data-name="%s"' % (col.number, esc(col.name))
+            # data-overprint: over the lower purple of the course, bit 1 on a forest map, 2 on a sprint map (overprint.py)
+            attrs = ' id="col%d" data-name="%s" data-overprint="%d"' % (col.number, esc(col.name), overprint.flags(col))
             if col.opacity < 0.999:
                 attrs += ' opacity="%.3g"' % col.opacity
             out.append("<g%s>" % attrs)

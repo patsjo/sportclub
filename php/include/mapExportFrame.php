@@ -20,7 +20,12 @@
 //#                        attributionBottom: where the      #
 //#                        copyright of the map ends (the    #
 //#                        lower right corner of the map     #
-//#                        when they are missing)            #
+//#                        when they are missing), optional  #
+//#                        overMap: rectangles (left, top,   #
+//#                        right, bottom) of what the frame  #
+//#                        draws over the map, the control   #
+//#                        description of a course is put    #
+//#                        beside them                       #
 //#  svg($layout, $info)   the frame drawn over the map:     #
 //#                        logo, title, scale, scale bar,    #
 //#                        the page and what is paid for     #

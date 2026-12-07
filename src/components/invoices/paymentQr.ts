@@ -102,16 +102,14 @@ export const bankQr = (
     ddt: formatDate(invoice.dueDate),
     due: Math.round(invoice.amount * 100) / 100,
     cur: 'SEK',
-    pt: accountType === 'Bankgiro' ? 'BG' : accountType === 'PlusGirot' ? 'PG' : 'IBAN',
-    acc: accountType === 'IBAN' ? account.replace(/\s/g, '').toUpperCase() : account.trim()
+    pt: accountType === 'Bankgiro' ? 'BG' : 'PG',
+    acc: account.trim()
   };
-  // IBAN in groups of 4 to be read and typed, the others as entered
-  const shown = accountType === 'IBAN' ? payload.acc.replace(/(.{4})(?=.)/g, '$1 ') : payload.acc;
-  return { type: accountType, value: asciiJson(payload), account: shown };
+  return { type: accountType, value: asciiJson(payload), account: payload.acc };
 };
 
 /**
- * The QR codes to pay the invoice with, the bank account first (Bankgiro, PlusGirot or IBAN) and then Swish. Swish only
+ * The QR codes to pay the invoice with, the bank account first (Bankgiro or PlusGirot) and then Swish. Swish only
  * when the Swish payment on the web page isn't turned on. Nothing when less than 1 kr is left.
  */
 export const paymentQrs = (

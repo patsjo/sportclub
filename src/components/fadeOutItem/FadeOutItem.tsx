@@ -12,25 +12,26 @@ import SocialBar from '../social/SocialBar';
 import SocialSection from '../social/SocialSection';
 import { ScrollBodyModal } from '../styled/ScrollBodyModal';
 
+// Transient props ($), so they aren't given to the div
 interface IItemProps {
-  maxHeight?: number;
+  $maxHeight?: number;
 }
-const ItemHolder = styled.div<IItemProps & { paddingBottom: number; extraHeight: number }>`
-  max-height: ${({ maxHeight, paddingBottom, extraHeight }) => (maxHeight ? maxHeight : 300) + paddingBottom + extraHeight}px;
+const ItemHolder = styled.div<IItemProps & { $paddingBottom: number; $extraHeight: number }>`
+  max-height: ${({ $maxHeight, $paddingBottom, $extraHeight }) => ($maxHeight ? $maxHeight : 300) + $paddingBottom + $extraHeight}px;
   overflow: hidden;
-  padding-bottom: ${({ paddingBottom }) => paddingBottom}px;
+  padding-bottom: ${({ $paddingBottom }) => $paddingBottom}px;
 `;
-const ItemFadeOut = styled.div<IItemProps & { height: number | undefined }>`
+const ItemFadeOut = styled.div<IItemProps & { $height: number | undefined }>`
   break-inside: avoid;
-  max-height: ${({ maxHeight }) => (maxHeight ? maxHeight : 300)}px;
+  max-height: ${({ $maxHeight }) => ($maxHeight ? $maxHeight : 300)}px;
   overflow: hidden;
   padding-left: 0;
   padding-right: 0;
   position: relative;
   cursor: pointer;
-  ${({ maxHeight, height }) =>
-    height != null &&
-    height > (maxHeight ? maxHeight : 300) &&
+  ${({ $maxHeight, $height }) =>
+    $height != null &&
+    $height > ($maxHeight ? $maxHeight : 300) &&
     `
   mask-image: linear-gradient(to bottom, black calc(100% - 70px), transparent);
   `}
@@ -179,13 +180,13 @@ const FadeOutItem = observer(
     return (
       <ItemHolder
         ref={ref}
-        maxHeight={maxHeight}
-        paddingBottom={paddingBottom}
-        extraHeight={social && social.card !== 'none' ? 32 : 0}
+        $maxHeight={maxHeight}
+        $paddingBottom={paddingBottom}
+        $extraHeight={social && social.card !== 'none' ? 32 : 0}
       >
         <ItemFadeOut
-          maxHeight={maxHeight}
-          height={height != null ? height - paddingBottom : undefined}
+          $maxHeight={maxHeight}
+          $height={height != null ? height - paddingBottom : undefined}
           onClick={openModal}
         >
           <div ref={fadeOutRef}>{content}</div>

@@ -35,7 +35,9 @@ class MapExportFrame_okorion
   // From the top of the waves (where they are flat) to the bottom
   const WAVES_HEIGHT = 7.12;
   const WAVE_PERIOD = 31.842;
-  const STAR_PATTERN_WIDTH = 202.34;
+  // The stars are repeated without the room of the shield (in the original nothing from 0 to the first star at 32.378
+  // mm): from the first star to the last (199.2 mm) and the usual 4 mm between them
+  const STAR_PATTERN_WIDTH = 170.82;
   const LOGO_X = 3.94;
   const LOGO_Y = 3.58;
   const LOGO_WIDTH = 24.719;
@@ -99,7 +101,11 @@ class MapExportFrame_okorion
       'mapHeight' => $height - self::MARGIN - self::WAVES_HEIGHT * $f - $y,
       // The copyright above the tops of the waves (3.5 mm over the flat part)
       'attributionRight' => $width - self::MARGIN - self::SIDE_WIDTH * $f - 1,
-      'attributionBottom' => $height - self::MARGIN - self::WAVES_HEIGHT * $f - 4.2 * $f
+      'attributionBottom' => $height - self::MARGIN - self::WAVES_HEIGHT * $f - 4.2 * $f,
+      // The tops of the waves over the bottom of the map (left, top, right, bottom)
+      'overMap' => array(
+        array($x, $height - self::MARGIN - (self::WAVES_HEIGHT + 3.6) * $f, $width - self::MARGIN, $height - self::MARGIN)
+      )
     );
   }
 
@@ -203,9 +209,10 @@ class MapExportFrame_okorion
     $titleX = $left + (self::LOGO_X + self::LOGO_WIDTH + 3) * $f;
     $titleWidth = max(10, $scaleLeft - 4 * $f - $titleX);
     $subtitle = $iInfo['subtitle'];
-    if ($iInfo['cols'] * $iInfo['rows'] > 1)
+    $pageCount = isset($iInfo['pageCount']) ? $iInfo['pageCount'] : $iInfo['cols'] * $iInfo['rows'];
+    if ($pageCount > 1)
     {
-      $subtitle .= ($subtitle == '' ? '' : ' · ') . 'Sida ' . ($iInfo['pageIndex'] + 1) . ' av ' . ($iInfo['cols'] * $iInfo['rows']);
+      $subtitle .= ($subtitle == '' ? '' : ' · ') . 'Sida ' . ($iInfo['pageIndex'] + 1) . ' av ' . $pageCount;
     }
     // A long subtitle smaller
     list($subtitleLines, $subtitleSize) = mapExportFitLines(array($subtitle), 3.2 * $f, 2.6 * $f, false, $titleWidth);

@@ -42,7 +42,7 @@ OCAD itself is **not** needed: the script reads the .ocd file directly.
 
 ## Vector tile format (.mxv), shared with sportclub PHP
 
-- zlib-compressed UTF-8: one line of JSON, a newline, then PDF content operators in **tile metres** (x right, y down from the tile's upper-left corner). PHP wraps each tile in `q <tile matrix> cm 0 0 S S re W n ... Q`.
+- zlib-compressed UTF-8: one line of JSON, a newline, then PDF content operators in **tile metres** (x right, y down from the tile's upper-left corner), **one operator a line** (PHP `mapExportCullOperators` reads them line by line to leave out what no page shows). The path coordinates are 0.1 m (`num1`, 0.01 mm on the paper at 1:10 000; 13 % smaller than cm), widths and the cover rings cm. PHP makes each tile a Form XObject (in the PDF once, shared by the pages) and draws it with `q <tile matrix> cm 0 0 S S re W n /Fx Do Q`.
 - JSON fields:
   - `v`, `z`, `x`, `y`, `size`
   - `full`: the vector maps cover the whole tile, so PHP reads no PNG tiles there
@@ -51,6 +51,7 @@ OCAD itself is **not** needed: the script reads the .ocd file directly.
   - `maps`
   - `patterns`: id → `w`, `h`, `m` (pattern space → absolute EPSG:3857 with y = −northing), `ops`
 - Placeholders in the operators: `/@P:<id>@` (pattern, used as `/Pattern cs /@P:id@ scn ... f*`) and `/@G:<opacity>@` (ExtGState). PHP replaces them with page resource names. The PDF pattern matrix is `m` × (Mercator → page mm) × (mm → pt).
+- **Colour markers** (the IOF order of the colours): a line `%@L:<flags>` where a colour of a map begins and `%@E` where the map ends (PDF comments, harmless for a server that doesn't know them). `flags` is `data-overprint` of the colour in the SVG: bit 1 = over the lower purple of a forest course, bit 2 = of a sprint course (1:4000, 1:3000). The JSON has `overprint: true` when every map in the tile has the markers (an SVG made before `overprint.py` has no `data-overprint`, then its maps get no markers). PHP (`mapExportSplitOverprint`) draws the colours under the lower purple, then the lower purple of the course, then the colours over it. Each colour keeps its own `q /@G@ gs ... Q`, so both halves stay balanced.
 - Fills are drawn one object per `f*`, so overlaps don't cancel, with **all subpaths of the object in the same `f*`** (even-odd, as the SVG), so islands in lakes and the holes of letters stay holes. Drawing each subpath as its own fill filled them all (fixed 2026-12-02). Dots of one colour are batched into one `f` path, strokes of one style into one `S`.
 - **Cover = where the PNG tiles have the map**: the opaque part of the map's PNG made by ocad_to_qgis in `<mapSources>` (surroundings and the exclude polygons cut away), at 2 m/px. A map that map_on_map laid on a base map (listed in `Backup\<base>.layers.txt`, no PNG of its own, e.g. Hästholmen in Ostra Skärgården) is where the composite differs from `Backup\<base>.base.png`. Only a map without any PNG falls back to its own ink (4 m/px, gaps up to 32 m closed, holes filled); the script says so.
 - **Each map is clipped to its cover** in every tile, and the PNG tiles are clipped away inside it, so the two meet exactly. An earlier 8 m margin outside the ink left a white line around the vector maps, and the uncut SVG (e.g. the sea in the OCAD frame of trummenäs and Sturkö) covered the PNG maps beside it (fixed 2026-12-02).
@@ -65,7 +66,7 @@ OCAD itself is **not** needed: the script reads the .ocd file directly.
 - `width`/`height` are the paper size in mm at the map scale (1 mm = scale/1000 Mercator metres), so a PDF at 100 % prints at the map's scale.
 - `<metadata>` holds JSON: source, OCAD version, scale, source CRS, extent in EPSG:3857, content origin.
 - No background: everything outside the map ink is transparent.
-- One `<g id="col<n>" data-name="...">` per OCAD colour, in OCAD's drawing order (bottom of the colour table first). Colour transparency becomes group `opacity`. Text becomes glyph outlines (fontTools, Windows fonts), so the PDF step needs no fonts.
+- One `<g id="col<n>" data-name="..." data-overprint="<flags>">` per OCAD colour, in OCAD's drawing order (bottom of the colour table first). `data-overprint` (`overprint.py`): bit 1 = the colour is printed over the lower purple of a forest course (ISOM 2017-2: black 100 %, blue, brown and green 100 % point symbols, blue and brown 100 % line symbols, dark green lines, the white of the railway, purple), bit 2 = of a sprint course (ISSprOM 2019-2: black 100 %, green 100 % point symbols, the white of the railway, purple). Told by CMYK and name (Swedish and English IOF template names), not by the place in the colour table: Gnetteryd and Sturkö have the lower purple at the top of the table, Torhamnslandet and Skogskallan have none. Checked against the tables of the maps that have it in the right place (all used colours agree). Colour transparency becomes group `opacity`. Text becomes glyph outlines (fontTools, Windows fonts), so the PDF step needs no fonts.
 
 ## How it renders (verified against OCAD 2020's own SVG export of Trossö: 0.18 % differing pixels at 1 m/px, and that is pattern phase)
 
@@ -97,3 +98,4 @@ OCAD itself is **not** needed: the script reads the .ocd file directly.
 - `text.py`: text to glyph outlines.
 - `compare_png.py`: comparison with OCAD PNG exports.
 - `svg_to_tiles.py`: the SVGs as vector tiles (.mxv) for the PDF map export.
+- `overprint.py`: which colours are over the lower purple of the course (IOF).

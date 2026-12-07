@@ -44,7 +44,8 @@ class MapExportFrame_default
   }
 
   // The frame (SVG elements, no <svg>) over the map.
-  // $iInfo: title, subtitle, scale, pageIndex (0-), cols, rows, license (lines), logo (array: dataUrl, width, height, or null)
+  // $iInfo: title, subtitle, scale, pageIndex (0-), pageCount, cols, rows and gridIndex (the grid of the part of the
+  // course, see mapExportItemPages), license (lines), logo (array: dataUrl, width, height, or null)
   public function svg($iLayout, $iInfo)
   {
     $blue = '#5882E4';
@@ -103,7 +104,8 @@ class MapExportFrame_default
     $right -= $licenseWidth + 3 * $f;
 
     // The page, with the pages as small rectangles when there are more than one
-    $pageCount = $iInfo['cols'] * $iInfo['rows'];
+    // All pages of the item (a course with map exchanges has a grid for each part)
+    $pageCount = isset($iInfo['pageCount']) ? $iInfo['pageCount'] : $iInfo['cols'] * $iInfo['rows'];
     $pageCenter = $right - $pageWidth / 2;
     if ($pageCount > 1)
     {
@@ -115,7 +117,7 @@ class MapExportFrame_default
       {
         for ($col = 0; $col < $iInfo['cols']; $col++)
         {
-          $current = $row * $iInfo['cols'] + $col == $iInfo['pageIndex'];
+          $current = $row * $iInfo['cols'] + $col == (isset($iInfo['gridIndex']) ? $iInfo['gridIndex'] : $iInfo['pageIndex']);
           $svg .= sprintf('<rect x="%s" y="%s" width="%s" height="%s" fill="%s" stroke="#000000" stroke-width="0.15"/>',
                           mapExportSvgNumber($gridX + $col * $cell), mapExportSvgNumber($gridY + $row * $cell), mapExportSvgNumber($cell),
                           mapExportSvgNumber($cell), $current ? $blue : '#ffffff');

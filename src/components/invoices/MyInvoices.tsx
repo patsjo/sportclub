@@ -27,6 +27,7 @@ import { IPdfSettings } from '../../utils/pdf';
 import { generatePdfStatus, getInvoicePdf, IFeesRecord } from '../../utils/pdfInvoice';
 import { useIsMobile } from '../../utils/useIsMobile';
 import { SpinnerDiv } from '../styled/styled';
+import ForeignPaymentCard from './ForeignPaymentCard';
 import InvoiceRowsTable from './InvoiceRowsTable';
 import PaymentQrCode from './PaymentQrCode';
 import { paymentMessage, paymentQrs } from './paymentQr';
@@ -511,6 +512,8 @@ const MyInvoices = observer(() => {
       ) : !loadError ? (
         <Empty description={t('invoices.NoInvoices')} />
       ) : null}
+      {/* IBAN and BIC/SWIFT when the club has them and something is left to pay */}
+      {data?.invoices.some(i => invoiceLeft(i) > 0) ? <ForeignPaymentCard /> : null}
       {markInvoice && invoicesUrl ? (
         <MarkHandledModal
           invoice={markInvoice}

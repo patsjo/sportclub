@@ -95,6 +95,9 @@ export interface IInvoiceHistory {
   newStatus: InvoiceStatus;
   oldPaidAmount: number | null;
   newPaidAmount: number;
+  /** The amount (without the invoice fee) changed by the economy responsible, missing from an older server */
+  oldAmount?: number | null;
+  newAmount?: number | null;
   comment: string | null;
   swishPaymentId: string | null;
   /** null = Swish */
@@ -129,6 +132,8 @@ export interface IInvoiceRecipientUser {
   email: string | null;
   competitorId: number | null;
   familyId: number | null;
+  /** Of the linked competitor (YYYY-MM-DD), null = unknown, missing from an older server */
+  birthday?: string | null;
 }
 
 export interface IInvoiceRecipientFamily {
@@ -143,6 +148,8 @@ export interface IInvoiceRecipientCompetitor {
   competitorId: number;
   name: string;
   familyId: number;
+  /** YYYY-MM-DD, null = unknown, missing from an older server */
+  birthday?: string | null;
 }
 
 export interface IInvoiceRecipientsResponse {
@@ -166,6 +173,8 @@ export interface ICreateInvoiceRecipient {
   familyId?: number;
   name: string;
   amount: number;
+  /** The message when it is changed for the recipient, otherwise from the template */
+  message?: string;
   rows?: IInvoiceRow[];
 }
 
@@ -206,6 +215,13 @@ export interface IReminderResponse {
 /** Replaces {namn} or {name} with the name of the recipient, the same as the server */
 export const invoiceMessage = (template: string, name: string) =>
   template.replace(/\{(namn|name|NAMN|NAME)\}/g, name).substring(0, 128);
+
+/**
+ * "namn" or "name" as a word that isn't replaced, e.g. without the braces, "(namn)" or "{Namn}": the recipient
+ * probably should have been there
+ */
+export const hasNameWithoutBraces = (template: string) =>
+  /(^|[^a-zåäöé])(namn|name)([^a-zåäöé]|$)/i.test(template.replace(/\{(namn|name|NAMN|NAME)\}/g, ''));
 
 /** The message is cut to 50 characters in Swish */
 export const SWISH_MESSAGE_MAX_LENGTH = 50;

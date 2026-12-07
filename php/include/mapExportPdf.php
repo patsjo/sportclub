@@ -22,6 +22,10 @@
 //#                       a large map never is in memory     #
 //#  - tiling patterns for the vector maps (the area         #
 //#    structures, e.g. the dots of rough open land)         #
+//#  - layers (optional content) the reader can show and     #
+//#    hide, e.g. the base maps and the course               #
+//#  - georeferenced pages (ISO 32000 geospatial, a viewport #
+//#    over the map in EPSG:3857), for GPS apps and GIS      #
 //# The text is Helvetica (one of the standard fonts of PDF, #
 //# nothing is embedded) in Windows-1252, å ä ö work.        #
 //# -------------------------------------------------------- #
@@ -32,6 +36,7 @@
 //# 2026-11-29  PatSjo  Initial version                      #
 //# 2026-11-30  PatSjo  Tiling patterns (vector maps)        #
 //# 2026-12-02  PatSjo  Colour key masks (OpenStreetMap)     #
+//# 2026-12-04  PatSjo  Layers and georeferenced pages       #
 //############################################################
 
 // Frees a GD image, only needed before PHP 8 (imagedestroy is deprecated in PHP 8.5)
@@ -135,6 +140,49 @@ function mapExportPdfString($iText)
   return '(' . strtr($iText, array('\\' => '\\\\', '(' => '\\(', ')' => '\\)', "\r" => '\\r', "\n" => '\\n')) . ')';
 }
 
+// A text string of PDF (e.g. the name of a layer) from UTF-8: UTF-16BE with its byte order mark, any character works
+function mapExportPdfTextString($iText)
+{
+  $text = false;
+  if (function_exists('mb_convert_encoding'))
+  {
+    $text = mb_convert_encoding($iText, 'UTF-16BE', 'UTF-8');
+  }
+  elseif (function_exists('iconv'))
+  {
+    $text = @iconv('UTF-8', 'UTF-16BE', $iText);
+  }
+  return $text === false ? mapExportPdfString(mapExportToWinAnsi($iText)) : '<FEFF' . strtoupper(bin2hex($text)) . '>';
+}
+
+// EPSG:3857 (WGS 84 / Pseudo-Mercator, the projection of the tiles) as WKT, the coordinate system of a georeferenced page
+define('MAP_EXPORT_EPSG_3857_WKT',
+       'PROJCS["WGS 84 / Pseudo-Mercator",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,' .
+       'AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],' .
+       'UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]],PROJECTION["Mercator_1SP"],' .
+       'PARAMETER["central_meridian",0],PARAMETER["scale_factor",1],PARAMETER["false_easting",0],PARAMETER["false_northing",0],' .
+       'UNIT["metre",1,AUTHORITY["EPSG","9001"]],AXIS["Easting",EAST],AXIS["Northing",NORTH],' .
+       'EXTENSION["PROJ4","+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs"],' .
+       'AUTHORITY["EPSG","3857"]]');
+
+// The viewport (/VP) of a georeferenced page (see MapExportPdfPage::setGeoreference), ISO 32000 geospatial: the map
+// rectangle on the page and the latitude and longitude of its corners (lower left, upper left, upper right, lower
+// right, as the unit square of LPTS), in the coordinate system $iGcsId (EPSG:3857, so the map is linear in it)
+function mapExportViewport($iPage, $iGcsId)
+{
+  $g = $iPage->georef;
+  $k = MAP_EXPORT_PT_PER_MM;
+  $degrees = function ($iValue) {
+    return rtrim(rtrim(sprintf('%.9F', $iValue), '0'), '.');
+  };
+  $points = array($g['south'], $g['west'], $g['north'], $g['west'], $g['north'], $g['east'], $g['south'], $g['east']);
+  return sprintf('[<< /Type /Viewport /BBox [%s %s %s %s] /Name (Map) /Measure << /Type /Measure /Subtype /GEO ' .
+                 '/Bounds [0 0 0 1 1 1 1 0] /LPTS [0 0 0 1 1 1 1 0] /GPTS [%s] /GCS %d 0 R /PDU [/M /SQM /DEG] >> >>]',
+                 mapExportNumber($g['x'] * $k), mapExportNumber(($iPage->heightMm - $g['y'] - $g['height']) * $k),
+                 mapExportNumber(($g['x'] + $g['width']) * $k), mapExportNumber(($iPage->heightMm - $g['y']) * $k),
+                 implode(' ', array_map($degrees, $points)), $iGcsId);
+}
+
 function mapExportNumber($iValue)
 {
   $text = rtrim(rtrim(number_format($iValue, 4, '.', ''), '0'), '.');
@@ -189,8 +237,18 @@ class MapExportPdfPage
   public $fonts = array();
   // name => array('key' => the id of the pattern, 'dict' => '/BBox ...', 'content' => the operators of one cell)
   public $patterns = array();
+  // Form XObjects shared by the pages of the PDF (the vector tiles, see form): name => array('key', 'bbox', 'content',
+  // 'patterns' => name => array('dict', 'content'), 'extGStates' => name => dict)
+  public $forms = array();
   // Temporary files of the images, deleted when the PDF is written
   public $tempFiles = array();
+  // The layers (optional content) the reader can show and hide: key => the name in the reader, in the order of the
+  // list of layers in the reader (see defineLayers)
+  public $layerNames = array();
+  // The layers drawn on the page: key => the name of its property in the content
+  public $layers = array();
+  // The map rectangle on the page (mm) and the longitude and latitude of its edges, null = not georeferenced
+  public $georef = null;
   private $tempDir;
 
   public function __construct($iWidthMm, $iHeightMm, $iTempDir)
@@ -212,6 +270,41 @@ class MapExportPdfPage
   public function insert($iAt, $iOperators)
   {
     $this->content = substr($this->content, 0, $iAt) . $iOperators . substr($this->content, $iAt);
+  }
+
+  // The layers that can be drawn on the page (key => the name in the reader), in the order of the list in the reader.
+  // Only the layers that something is drawn in are in the PDF.
+  public function defineLayers($iNames)
+  {
+    $this->layerNames = $iNames;
+  }
+
+  // The operators that begin a layer (one of defineLayers), '' when there is no such layer. Everything up to
+  // endLayer() is in it, as q and Q they must be in pairs. A layer can be begun several times on the page.
+  public function beginLayer($iKey)
+  {
+    if (!isset($this->layerNames[$iKey]))
+    {
+      return '';
+    }
+    if (!isset($this->layers[$iKey]))
+    {
+      $this->layers[$iKey] = 'OC' . (count($this->layers) + 1);
+    }
+    return '/OC /' . $this->layers[$iKey] . " BDC\n";
+  }
+
+  public function endLayer($iKey)
+  {
+    return isset($this->layerNames[$iKey]) ? "EMC\n" : '';
+  }
+
+  // The map is the rectangle ($iX, $iY, $iWidth, $iHeight in mm) on the page, its edges are at the longitudes $iWest
+  // and $iEast and the latitudes $iSouth and $iNorth, the map between them is linear in EPSG:3857 (Web Mercator)
+  public function setGeoreference($iX, $iY, $iWidth, $iHeight, $iWest, $iSouth, $iEast, $iNorth)
+  {
+    $this->georef = array('x' => $iX, 'y' => $iY, 'width' => $iWidth, 'height' => $iHeight, 'west' => $iWest, 'south' => $iSouth,
+                          'east' => $iEast, 'north' => $iNorth);
   }
 
   // Helvetica, bold and/or italic (oblique, the same widths)
@@ -266,6 +359,23 @@ class MapExportPdfPage
                         mapExportPreciseNumber($iWidth), mapExportPreciseNumber($iHeight), implode(' ', array_map('mapExportPreciseNumber', $iMatrix))),
       'content' => $iOperators
     );
+    return $name;
+  }
+
+  // A Form XObject (drawn with "/name Do"): the same key is the same form on every page of the PDF, written once
+  // (mapExportWritePdf), e.g. a vector tile that several pages show. $iBBox: array(x0, y0, x1, y1) in its space,
+  // $iPatterns: name => array('dict', 'content') and $iExtGStates: name => dict, its own resources. Returns its name.
+  public function form($iKey, $iBBox, $iContent, $iPatterns = array(), $iExtGStates = array())
+  {
+    foreach ($this->forms as $name => $form)
+    {
+      if ($form['key'] === $iKey)
+      {
+        return $name;
+      }
+    }
+    $name = 'Fx' . (count($this->forms) + 1);
+    $this->forms[$name] = array('key' => $iKey, 'bbox' => $iBBox, 'content' => $iContent, 'patterns' => $iPatterns, 'extGStates' => $iExtGStates);
     return $name;
   }
 
@@ -555,8 +665,26 @@ function mapExportWritePdf($iFile, $iPages, $iTitle)
   {
     $fontIds[$name] = $nextId++;
   }
+  // The layers drawn on any page (key => the name in the reader), in the order of defineLayers
+  $definedLayers = array();
+  $usedLayers = array();
+  $georeferenced = false;
+  foreach ($iPages as $page)
+  {
+    $definedLayers += $page->layerNames;
+    $usedLayers += $page->layers;
+    $georeferenced = $georeferenced || !is_null($page->georef);
+  }
+  $layerNames = array_intersect_key($definedLayers, $usedLayers);
+  $layerIds = array();
+  foreach ($layerNames as $key => $layerName)
+  {
+    $layerIds[$key] = $nextId++;
+  }
+  $gcsId = $georeferenced ? $nextId++ : 0;
 
-  $write("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+  // 1.7 with the extension of Adobe for the geospatial measure (/Subtype /GEO), 1.5 for the layers
+  $write("%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
   $beginObject = function ($iId) use (&$offsets, &$position, $write) {
     $offsets[$iId] = $position;
     $write($iId . " 0 obj\n");
@@ -567,14 +695,63 @@ function mapExportWritePdf($iFile, $iPages, $iTitle)
     $beginObject($fontIds[$name]);
     $write('<< /Type /Font /Subtype /Type1 /BaseFont /' . $baseFont . " /Encoding /WinAnsiEncoding >>\nendobj\n");
   }
+  foreach ($layerNames as $key => $layerName)
+  {
+    $beginObject($layerIds[$key]);
+    $write('<< /Type /OCG /Name ' . mapExportPdfTextString($layerName) . " >>\nendobj\n");
+  }
+  if ($georeferenced)
+  {
+    $beginObject($gcsId);
+    $write('<< /Type /PROJCS /EPSG 3857 /WKT ' . mapExportPdfString(MAP_EXPORT_EPSG_3857_WKT) . " >>\nendobj\n");
+  }
 
   $pageIds = array();
+  // The forms written (key => id), shared by the pages
+  $formIds = array();
   foreach ($iPages as $page)
   {
     $imageIds = array();
     foreach ($page->images as $name => $image)
     {
       $imageIds[$name] = $nextId++;
+    }
+    $pageFormIds = array();
+    foreach ($page->forms as $name => $form)
+    {
+      if (!isset($formIds[$form['key']]))
+      {
+        $formResources = '';
+        if (count($form['patterns']) > 0)
+        {
+          $formResources .= ' /Pattern <<';
+          foreach ($form['patterns'] as $patternName => $pattern)
+          {
+            $patternId = $nextId++;
+            $data = gzcompress($pattern['content'], 6);
+            $beginObject($patternId);
+            $write('<< ' . $pattern['dict'] . ' /Resources << >> /Filter /FlateDecode /Length ' . strlen($data) . " >>\nstream\n" . $data .
+                   "\nendstream\nendobj\n");
+            $formResources .= ' /' . $patternName . ' ' . $patternId . ' 0 R';
+          }
+          $formResources .= ' >>';
+        }
+        if (count($form['extGStates']) > 0)
+        {
+          $formResources .= ' /ExtGState <<';
+          foreach ($form['extGStates'] as $stateName => $dict)
+          {
+            $formResources .= ' /' . $stateName . ' << ' . $dict . ' >>';
+          }
+          $formResources .= ' >>';
+        }
+        $formIds[$form['key']] = $nextId++;
+        $data = gzcompress($form['content'], 6);
+        $beginObject($formIds[$form['key']]);
+        $write('<< /Type /XObject /Subtype /Form /BBox [' . implode(' ', array_map('mapExportPreciseNumber', $form['bbox'])) . '] /Resources <<' .
+               $formResources . ' >> /Filter /FlateDecode /Length ' . strlen($data) . " >>\nstream\n" . $data . "\nendstream\nendobj\n");
+      }
+      $pageFormIds[$name] = $formIds[$form['key']];
     }
     foreach ($page->images as $name => $image)
     {
@@ -619,10 +796,10 @@ function mapExportWritePdf($iFile, $iPages, $iTitle)
       }
       $resources .= ' >>';
     }
-    if (count($imageIds) > 0)
+    if (count($imageIds) + count($pageFormIds) > 0)
     {
       $resources .= ' /XObject <<';
-      foreach ($imageIds as $name => $id)
+      foreach ($imageIds + $pageFormIds as $name => $id)
       {
         $resources .= ' /' . $name . ' ' . $id . ' 0 R';
       }
@@ -646,14 +823,24 @@ function mapExportWritePdf($iFile, $iPages, $iTitle)
       }
       $resources .= ' >>';
     }
+    if (count($page->layers) > 0)
+    {
+      $resources .= ' /Properties <<';
+      foreach ($page->layers as $key => $property)
+      {
+        $resources .= ' /' . $property . ' ' . $layerIds[$key] . ' 0 R';
+      }
+      $resources .= ' >>';
+    }
     $pageId = $nextId++;
     $beginObject($pageId);
-    $write(sprintf("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Contents %d 0 R /Resources << %s >> >>\nendobj\n",
+    $write(sprintf("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Contents %d 0 R /Resources << %s >>%s >>\nendobj\n",
                    $pagesId,
                    mapExportNumber($page->widthMm * MAP_EXPORT_PT_PER_MM),
                    mapExportNumber($page->heightMm * MAP_EXPORT_PT_PER_MM),
                    $contentId,
-                   $resources));
+                   $resources,
+                   is_null($page->georef) ? '' : ' /VP ' . mapExportViewport($page, $gcsId)));
     $pageIds[] = $pageId;
     $page->deleteTempFiles();
   }
@@ -664,8 +851,20 @@ function mapExportWritePdf($iFile, $iPages, $iTitle)
   }, $pageIds)) . '] /Count ' . count($pageIds) . " >>\nendobj\n");
   $beginObject($infoId);
   $write('<< /Title ' . mapExportPdfString(mapExportToWinAnsi($iTitle)) . ' /Producer (sportclub) /CreationDate (D:' . date('YmdHis') . ") >>\nendobj\n");
+  $catalog = '/Type /Catalog /Pages ' . $pagesId . ' 0 R';
+  if (count($layerIds) > 0)
+  {
+    $ocgs = implode(' ', array_map(function ($iId) {
+      return $iId . ' 0 R';
+    }, $layerIds));
+    $catalog .= ' /OCProperties << /OCGs [' . $ocgs . '] /D << /Order [' . $ocgs . '] /ON [' . $ocgs . '] >> >>';
+  }
+  if ($georeferenced)
+  {
+    $catalog .= ' /Extensions << /ADBE << /BaseVersion /1.7 /ExtensionLevel 3 >> >>';
+  }
   $beginObject($catalogId);
-  $write('<< /Type /Catalog /Pages ' . $pagesId . " 0 R >>\nendobj\n");
+  $write('<< ' . $catalog . " >>\nendobj\n");
 
   $xref = $position;
   $write("xref\n0 " . $nextId . "\n0000000000 65535 f \n");
@@ -685,6 +884,8 @@ class MapExportSvg
 {
   private $page;
   private $clipPaths = array();
+  // name => PDF operators (mm of the page) drawn where the SVG has <g data-pdf-insert="name"/> (see setInsert)
+  private $inserts = array();
   private static $namedColors = array(
     'black' => array(0, 0, 0), 'white' => array(255, 255, 255), 'red' => array(255, 0, 0), 'green' => array(0, 128, 0),
     'blue' => array(0, 0, 255), 'yellow' => array(255, 255, 0), 'gray' => array(128, 128, 128), 'grey' => array(128, 128, 128),
@@ -698,6 +899,13 @@ class MapExportSvg
   public function __construct($iPage)
   {
     $this->page = $iPage;
+  }
+
+  // PDF operators drawn where the SVG has <g data-pdf-insert="$iName"/> (at the top level of the SVG of the page, so
+  // in mm of the page), e.g. the colours of the map over the lower purple of the course (mapExportDrawMap)
+  public function setInsert($iName, $iOperators)
+  {
+    $this->inserts[$iName] = $iOperators;
   }
 
   // Draws the SVG document (a string with <svg>, the units of the user space are mm on the page)
@@ -770,6 +978,15 @@ class MapExportSvg
     {
       return;
     }
+    if ($iElement->hasAttribute('data-pdf-insert'))
+    {
+      $insert = $iElement->getAttribute('data-pdf-insert');
+      if (isset($this->inserts[$insert]))
+      {
+        $this->page->add($this->inserts[$insert]);
+      }
+      return;
+    }
     $style = $this->style($iElement, $iParentStyle);
     if ($style['display'] == 'none')
     {
@@ -781,6 +998,12 @@ class MapExportSvg
     $style['fill-opacity'] *= $groupOpacity;
     $style['stroke-opacity'] *= $groupOpacity;
 
+    // data-pdf-layer="key": the element is in the layer (see MapExportPdfPage::defineLayers)
+    $layer = $iElement->getAttribute('data-pdf-layer');
+    if ($layer != '')
+    {
+      $this->page->add($this->page->beginLayer($layer));
+    }
     $this->page->add("q\n");
     if ($iElement->hasAttribute('transform'))
     {
@@ -790,16 +1013,19 @@ class MapExportSvg
         isset($this->clipPaths[$match[1]]))
     {
       $clip = '';
+      $evenOdd = false;
       foreach ($this->clipPaths[$match[1]]->childNodes as $clipChild)
       {
         if ($clipChild->nodeType == XML_ELEMENT_NODE)
         {
           $clip .= $this->shapePath($clipChild);
+          // clip-rule="evenodd": holes in the clip (e.g. cut in the frame)
+          $evenOdd = $evenOdd || $clipChild->getAttribute('clip-rule') == 'evenodd';
         }
       }
       if ($clip != '')
       {
-        $this->page->add($clip . "W n\n");
+        $this->page->add($clip . ($evenOdd ? "W* n\n" : "W n\n"));
       }
     }
     if ($style['mix-blend-mode'] != 'normal' && $name == 'g')
@@ -842,6 +1068,10 @@ class MapExportSvg
         }
     }
     $this->page->add("Q\n");
+    if ($layer != '')
+    {
+      $this->page->add($this->page->endLayer($layer));
+    }
   }
 
   // The style of the element, the attributes and the style attribute over the inherited

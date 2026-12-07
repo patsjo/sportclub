@@ -22,10 +22,13 @@
 //#   HISTORY           invoiceId                            #
 //#   RECIPIENTS        users and families                   #
 //#   CREATE            a batch with one invoice per         #
-//#                     recipient                            #
+//#                     recipient (amount and message of     #
+//#                     each)                                #
 //#  Only for the economy responsible:                       #
 //#   SET_STATUS        invoiceIds, status, paidAmount,      #
 //#                     comment                              #
+//#   SET_AMOUNT        invoiceIds, amount, comment: the new #
+//#                     amount (without the invoice fee)     #
 //#   REMIND            invoiceIds, emails a reminder        #
 //#   DELETE_INVOICE    invoiceIds (or invoiceId), only when #
 //#                     nothing is paid. The batch is        #
@@ -61,7 +64,7 @@ OpenDatabase();
 $isAdmin = ValidGroup($cADMIN_GROUP_ID);
 $isEconomy = ValidGroup($cECONOMY_GROUP_ID);
 $overviewTypes = array('OVERVIEW', 'HISTORY', 'RECIPIENTS', 'CREATE');
-$economyTypes = array('SET_STATUS', 'REMIND', 'DELETE_INVOICE');
+$economyTypes = array('SET_STATUS', 'SET_AMOUNT', 'REMIND', 'DELETE_INVOICE');
 if ((in_array($input->iType, $overviewTypes, true) && !$isAdmin && !$isEconomy) ||
     (in_array($input->iType, $economyTypes, true) && !$isEconomy))
 {
@@ -113,6 +116,12 @@ function inputIds($iInput, $iName)
     }
   }
   return array_values($ids);
+}
+
+// YYYY-MM-DD, null when it is missing or not a real date (e.g. 0000-00-00)
+function invoiceBirthday($iValue)
+{
+  return is_string($iValue) && preg_match('/^(\d{4})-\d{2}-\d{2}/', $iValue, $parts) === 1 && intval($parts[1]) > 1900 ? substr($iValue, 0, 10) : null;
 }
 
 function moneyString($iValue)
@@ -507,8 +516,8 @@ switch ($input->iType)
 
   case 'HISTORY':
     $rows->history = array();
-    $result = sqlQueryOrError(sprintf("SELECT h.OLD_STATUS, h.NEW_STATUS, h.OLD_PAID_AMOUNT, h.NEW_PAID_AMOUNT, h.COMMENT, h.SWISH_PAYMENT_ID, " .
-                                      "  h.CHANGED_BY_USER_ID, h.CRE_DATE, h.EVENT_DATE, u.first_name, u.last_name " .
+    // h.* also before the last part of patch 2.8 is run (OLD_AMOUNT and NEW_AMOUNT)
+    $result = sqlQueryOrError(sprintf("SELECT h.*, u.first_name, u.last_name " .
                                       "FROM INVOICE_HISTORY h LEFT OUTER JOIN users u ON (h.CHANGED_BY_USER_ID = u.user_id) " .
                                       "WHERE h.INVOICE_ID = %d ORDER BY h.CRE_DATE, h.HISTORY_ID", inputInt($input, 'invoiceId')));
     while ($row = \db\mysql_fetch_assoc($result))
@@ -518,6 +527,9 @@ switch ($input->iType)
       $x->newStatus = $row['NEW_STATUS'];
       $x->oldPaidAmount = is_null($row['OLD_PAID_AMOUNT']) ? null : invoiceMoney($row['OLD_PAID_AMOUNT']);
       $x->newPaidAmount = invoiceMoney($row['NEW_PAID_AMOUNT']);
+      // The amount (without the invoice fee) changed by the economy responsible
+      $x->oldAmount = isset($row['OLD_AMOUNT']) ? invoiceMoney($row['OLD_AMOUNT']) : null;
+      $x->newAmount = isset($row['NEW_AMOUNT']) ? invoiceMoney($row['NEW_AMOUNT']) : null;
       $x->comment = $row['COMMENT'];
       $x->swishPaymentId = $row['SWISH_PAYMENT_ID'];
       $x->changedBy = is_null($row['CHANGED_BY_USER_ID']) ? null : trim($row['first_name'] . ' ' . $row['last_name']);
@@ -551,7 +563,8 @@ switch ($input->iType)
 
   case 'RECIPIENTS':
     $rows->users = array();
-    $result = sqlQueryOrError("SELECT u.user_id, u.first_name, u.last_name, u.email, u.competitor_id, c.FAMILY_ID " .
+    // The birthday of the linked competitor, for the amounts by age (null = unknown, "the others")
+    $result = sqlQueryOrError("SELECT u.user_id, u.first_name, u.last_name, u.email, u.competitor_id, c.FAMILY_ID, c.BIRTHDAY " .
                               "FROM users u LEFT OUTER JOIN RACE_COMPETITORS c ON (u.competitor_id = c.COMPETITOR_ID) " .
                               "ORDER BY u.last_name, u.first_name");
     while ($row = \db\mysql_fetch_assoc($result))
@@ -562,6 +575,7 @@ switch ($input->iType)
       $x->email = $row['email'];
       $x->competitorId = is_null($row['competitor_id']) ? null : intval($row['competitor_id']);
       $x->familyId = is_null($row['FAMILY_ID']) ? null : intval($row['FAMILY_ID']);
+      $x->birthday = invoiceBirthday($row['BIRTHDAY']);
       array_push($rows->users, $x);
     }
     \db\mysql_free_result($result);
@@ -581,7 +595,7 @@ switch ($input->iType)
     \db\mysql_free_result($result);
     // The competitors in the families, also families without any user (the linked users are in users, competitorId)
     $rows->familyCompetitors = array();
-    $result = sqlQueryOrError("SELECT COMPETITOR_ID, FIRST_NAME, LAST_NAME, FAMILY_ID FROM RACE_COMPETITORS " .
+    $result = sqlQueryOrError("SELECT COMPETITOR_ID, FIRST_NAME, LAST_NAME, FAMILY_ID, BIRTHDAY FROM RACE_COMPETITORS " .
                               "WHERE FAMILY_ID IS NOT NULL ORDER BY FAMILY_ID, BIRTHDAY");
     while ($row = \db\mysql_fetch_assoc($result))
     {
@@ -589,6 +603,7 @@ switch ($input->iType)
       $x->competitorId = intval($row['COMPETITOR_ID']);
       $x->name = trim($row['FIRST_NAME'] . ' ' . $row['LAST_NAME']);
       $x->familyId = intval($row['FAMILY_ID']);
+      $x->birthday = invoiceBirthday($row['BIRTHDAY']);
       array_push($rows->familyCompetitors, $x);
     }
     \db\mysql_free_result($result);
@@ -676,6 +691,12 @@ switch ($input->iType)
         {
           trigger_error('Mottagaren finns inte (' . $key . ').', E_USER_ERROR);
         }
+        // The message of the recipient when it is changed, otherwise from the template
+        $recipient->message = inputString($inputRecipient, 'message', 128);
+        if ($recipient->message == '')
+        {
+          $recipient->message = invoiceMessage($messageTemplate, $recipient->name);
+        }
         $recipient->amount = inputMoney($inputRecipient, 'amount', -1);
         if ($recipient->amount < 0)
         {
@@ -719,7 +740,7 @@ switch ($input->iType)
                               is_null($recipient->competitorId) ? 'NULL' : $recipient->competitorId,
                               is_null($recipient->familyId) ? 'NULL' : $recipient->familyId,
                               \db\mysql_real_escape_string($recipient->name),
-                              \db\mysql_real_escape_string(invoiceMessage($messageTemplate, $recipient->name)),
+                              \db\mysql_real_escape_string($recipient->message),
                               moneyString($recipient->amount),
                               moneyString($invoiceFee)));
       $invoiceId = \db\mysql_insert_id();
@@ -848,6 +869,52 @@ switch ($input->iType)
                               $paidDateSql,
                               $invoiceId));
       addInvoiceHistory($invoiceId, $invoice['STATUS'], $newStatus, $oldPaid, $newPaid, $comment, null, $user_id, $eventDate);
+    }
+    $rows->invoices = loadInvoices($cINVOICE_SELECT . "WHERE i.INVOICE_ID IN (" . implode(',', $invoiceIds) . ")");
+    break;
+
+  case 'SET_AMOUNT':
+    // The new amount (without the invoice fee) of one or several invoices, saved in the history. The status follows
+    // what is paid (paid, unpaid with a part paid or overpaid). Not a cancelled or refunded invoice.
+    $invoiceIds = inputIds($input, 'invoiceIds');
+    $amount = inputMoney($input, 'amount');
+    $comment = inputString($input, 'comment', 255);
+    if (count($invoiceIds) == 0)
+    {
+      trigger_error('Välj minst en faktura.', E_USER_ERROR);
+    }
+    if (is_null($amount) || $amount < 0)
+    {
+      trigger_error('Beloppet måste vara 0 eller mer.', E_USER_ERROR);
+    }
+    // Nothing is changed without the history of the amount
+    if (is_null(sqlFirstRow("SHOW COLUMNS FROM INVOICE_HISTORY LIKE 'NEW_AMOUNT'")))
+    {
+      trigger_error('Databasen saknar historiken för belopp, kör sista delen av sportclub_patch_2.8.sql.', E_USER_ERROR);
+    }
+    foreach ($invoiceIds as $invoiceId)
+    {
+      $invoice = sqlFirstRow(sprintf("SELECT INVOICE_ID, RECIPIENT_NAME, STATUS, AMOUNT, INVOICE_FEE, PAID_AMOUNT FROM INVOICES WHERE INVOICE_ID = %d FOR UPDATE", $invoiceId));
+      if (is_null($invoice))
+      {
+        trigger_error('Fakturan ' . $invoiceId . ' finns inte.', E_USER_ERROR);
+      }
+      if ($invoice['STATUS'] == 'CANCELLED' || $invoice['STATUS'] == 'REFUNDED')
+      {
+        trigger_error('Faktura ' . $invoiceId . ' (' . $invoice['RECIPIENT_NAME'] . ') är ' . invoiceStatusName($invoice['STATUS']) .
+                      ', beloppet kan inte ändras.', E_USER_ERROR);
+      }
+      $oldAmount = invoiceMoney($invoice['AMOUNT']);
+      if ($oldAmount == $amount)
+      {
+        continue;
+      }
+      $paid = invoiceMoney($invoice['PAID_AMOUNT']);
+      $newStatus = invoiceStatusFromPaid($invoice['STATUS'], invoiceMoney($amount + invoiceMoney($invoice['INVOICE_FEE'])), $paid);
+      sqlQueryOrError(sprintf("UPDATE INVOICES SET AMOUNT = %s, STATUS = '%s' WHERE INVOICE_ID = %d", moneyString($amount), $newStatus, $invoiceId));
+      addInvoiceHistory($invoiceId, $invoice['STATUS'], $newStatus, $paid, $paid,
+                        $comment != '' ? $comment : 'Beloppet ändrat från ' . moneyString($oldAmount) . ' till ' . moneyString($amount) . ' kr',
+                        null, $user_id, null, $oldAmount, $amount);
     }
     $rows->invoices = loadInvoices($cINVOICE_SELECT . "WHERE i.INVOICE_ID IN (" . implode(',', $invoiceIds) . ")");
     break;

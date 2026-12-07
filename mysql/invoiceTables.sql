@@ -16,7 +16,9 @@
 -- # INVOICE_HISTORY  every change of the status, by whom  #
 -- #                  (CHANGED_BY_USER_ID NULL = Swish),    #
 -- #                  EVENT_DATE the date of the payment,  #
--- #                  refund or cancellation.              #
+-- #                  refund or cancellation. OLD_AMOUNT   #
+-- #                  and NEW_AMOUNT when the economy      #
+-- #                  responsible changed the amount.      #
 -- # SWISH_PAYMENTS   the payment requests sent to Swish.  #
 -- ##########################################################
 
@@ -89,6 +91,8 @@ CREATE TABLE IF NOT EXISTS INVOICE_HISTORY
     NEW_STATUS VARCHAR(10) NOT NULL,
     OLD_PAID_AMOUNT DECIMAL(10,2) DEFAULT NULL,
     NEW_PAID_AMOUNT DECIMAL(10,2) NOT NULL DEFAULT 0,
+    OLD_AMOUNT DECIMAL(10,2) DEFAULT NULL,
+    NEW_AMOUNT DECIMAL(10,2) DEFAULT NULL,
     EVENT_DATE DATE NOT NULL,
     COMMENT VARCHAR(255) DEFAULT NULL,
     SWISH_PAYMENT_ID CHAR(32) DEFAULT NULL,

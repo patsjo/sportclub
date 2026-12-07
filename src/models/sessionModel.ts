@@ -24,6 +24,9 @@ export interface ISessionInfo {
   overdueInvoices?: number;
   /** The first due date (YYYY-MM-DD) of the unpaid invoices */
   nextInvoiceDueDate?: string | null;
+  /** An administrator: the maps ordered with an invoice that aren't paid, and the first due date (YYYY-MM-DD) */
+  unpaidMapInvoices?: number;
+  firstMapInvoiceDueDate?: string | null;
   token?: string;
   rememberLogin?: boolean;
 }
@@ -155,6 +158,12 @@ export interface ISessionModel extends ISessionModelProps {
   nextInvoiceDueDate?: string;
   /** After a payment, or when the invoices are loaded */
   setInvoiceCounts: (unpaid: number, overdue: number, nextDueDate?: string | null) => void;
+  /** An administrator: the maps ordered with an invoice that aren't paid */
+  unpaidMapInvoices: number;
+  /** The first due date (YYYY-MM-DD) of them, colours the badge */
+  firstMapInvoiceDueDate?: string;
+  /** When the invoice purchases are loaded or handled */
+  setMapInvoiceCounts: (count: number, firstDueDate?: string | null) => void;
   /** A user or a guest, can react and comment */
   canInteract: boolean;
   setSession: (info: ISessionInfo, username?: string) => void;
@@ -183,6 +192,8 @@ export class SessionModel implements ISessionModel {
   unpaidInvoices = 0;
   overdueInvoices = 0;
   nextInvoiceDueDate?: string = undefined;
+  unpaidMapInvoices = 0;
+  firstMapInvoiceDueDate?: string = undefined;
   canReadLocalStorage = false;
 
   constructor(options?: Partial<ISessionModelProps>) {
@@ -211,6 +222,9 @@ export class SessionModel implements ISessionModel {
       nextInvoiceDueDate: observable,
       canReadLocalStorage: observable,
       setInvoiceCounts: actionBound,
+      unpaidMapInvoices: observable,
+      firstMapInvoiceDueDate: observable,
+      setMapInvoiceCounts: actionBound,
       canInteract: computed,
       setSession: actionBound,
       setFailedLogin: actionBound,
@@ -242,6 +256,8 @@ export class SessionModel implements ISessionModel {
     this.unpaidInvoices = info.unpaidInvoices ?? 0;
     this.overdueInvoices = info.overdueInvoices ?? 0;
     this.nextInvoiceDueDate = info.nextInvoiceDueDate ?? undefined;
+    this.unpaidMapInvoices = this.isAdmin ? (info.unpaidMapInvoices ?? 0) : 0;
+    this.firstMapInvoiceDueDate = (this.isAdmin && info.firstMapInvoiceDueDate) || undefined;
 
     if (info.token) {
       this.token = info.token;
@@ -255,6 +271,11 @@ export class SessionModel implements ISessionModel {
     this.unpaidInvoices = unpaid;
     this.overdueInvoices = overdue;
     this.nextInvoiceDueDate = nextDueDate ?? undefined;
+  }
+
+  public setMapInvoiceCounts(count: number, firstDueDate?: string | null) {
+    this.unpaidMapInvoices = count;
+    this.firstMapInvoiceDueDate = firstDueDate ?? undefined;
   }
 
   public setPendingAccessRequests(count: number, oldestDate?: string | null) {
@@ -291,6 +312,8 @@ export class SessionModel implements ISessionModel {
     this.unpaidInvoices = 0;
     this.overdueInvoices = 0;
     this.nextInvoiceDueDate = undefined;
+    this.unpaidMapInvoices = 0;
+    this.firstMapInvoiceDueDate = undefined;
     this.token = undefined;
     this.saveStorage();
   }

@@ -47,6 +47,7 @@ import {
   isClosed,
   isPartlyPaid
 } from './invoiceHelper';
+import SetAmountModal, { ISetAmountValues } from './SetAmountModal';
 import SetStatusModal, { ISetStatusValues } from './SetStatusModal';
 
 /** The unpaid invoices a reminder can be sent for, with at least one email address */
@@ -105,6 +106,7 @@ const InvoiceOverview = observer(() => {
   const [showCreate, setShowCreate] = useState(false);
   const [historyInvoice, setHistoryInvoice] = useState<IInvoice>();
   const [statusInvoices, setStatusInvoices] = useState<IInvoice[]>();
+  const [amountInvoices, setAmountInvoices] = useState<IInvoice[]>();
   const [saving, setSaving] = useState(false);
   const [modal, modalContextHolder] = Modal.useModal();
   const canVerify = !!data?.canVerify;
@@ -206,6 +208,23 @@ const InvoiceOverview = observer(() => {
     [post, replaceInvoices, statusInvoices]
   );
 
+  const onSetAmount = useCallback(
+    async (values: ISetAmountValues) => {
+      if (!amountInvoices) return;
+      const response = await post<{ invoices: IInvoice[] }>({
+        iType: 'SET_AMOUNT',
+        invoiceIds: amountInvoices.filter(i => !isClosed(i)).map(i => i.invoiceId),
+        amount: values.amount,
+        comment: values.comment ?? ''
+      });
+      if (response) {
+        replaceInvoices(response.invoices);
+        setAmountInvoices(undefined);
+      }
+    },
+    [amountInvoices, post, replaceInvoices]
+  );
+
   const onRemind = useCallback(
     async (invoices: IInvoice[]) => {
       const response = await post<IReminderResponse>({
@@ -288,6 +307,9 @@ const InvoiceOverview = observer(() => {
 
   const hasPayments = (invoices: IInvoice[]) => invoices.some(i => i.paidAmount > 0);
 
+  // "kr" is clearer than any money icon
+  const amountIcon = <span style={{ fontSize: 11, fontWeight: 600 }}>kr</span>;
+
   // A button wide spacer, so the buttons are in line when one is missing
   const buttonSpacer = <span style={{ display: 'inline-block', width: 24 }} />;
 
@@ -303,6 +325,13 @@ const InvoiceOverview = observer(() => {
         <Tooltip title={t('invoices.ChangeStatusFor', { count: selected.length })}>
           <Button size="small" type="primary" icon={<EditOutlined />} onClick={() => setStatusInvoices(selected)} />
         </Tooltip>
+        {selected.some(i => !isClosed(i)) ? (
+          <Tooltip title={t('invoices.ChangeAmountFor', { count: selected.filter(i => !isClosed(i)).length })}>
+            <Button size="small" type="primary" icon={amountIcon} onClick={() => setAmountInvoices(selected)} />
+          </Tooltip>
+        ) : (
+          buttonSpacer
+        )}
         {canRemind(unpaid).length > 0 ? (
           <Tooltip title={remindText(unpaid)}>
             <Button size="small" type="primary" icon={<MailOutlined />} onClick={() => confirmRemind(unpaid)} />
@@ -336,6 +365,13 @@ const InvoiceOverview = observer(() => {
           <Tooltip title={t('invoices.ChangeStatus')}>
             <Button size="small" icon={<EditOutlined />} onClick={() => setStatusInvoices([invoice])} />
           </Tooltip>
+          {!isClosed(invoice) ? (
+            <Tooltip title={t('invoices.ChangeAmount')}>
+              <Button size="small" icon={amountIcon} onClick={() => setAmountInvoices([invoice])} />
+            </Tooltip>
+          ) : (
+            buttonSpacer
+          )}
           {canRemind([invoice]).length > 0 ? (
             <Tooltip title={t('invoices.SendReminder')}>
               <Button size="small" icon={<MailOutlined />} onClick={() => confirmRemind([invoice])} />
@@ -704,6 +740,11 @@ const InvoiceOverview = observer(() => {
             <Button icon={<EditOutlined />} onClick={() => setStatusInvoices(selectedInvoices)}>
               {t('invoices.ChangeStatus')}
             </Button>
+            {selectedInvoices.some(i => !isClosed(i)) ? (
+              <Button icon={amountIcon} onClick={() => setAmountInvoices(selectedInvoices)}>
+                {t('invoices.ChangeAmount')}
+              </Button>
+            ) : null}
             {selectedRemindable.length > 0 ? (
               <Button icon={<MailOutlined />} onClick={() => confirmRemind(selectedUnpaid)}>
                 {remindText(selectedUnpaid)}
@@ -779,6 +820,15 @@ const InvoiceOverview = observer(() => {
           saving={saving}
           onOk={onSetStatus}
           onCancel={() => setStatusInvoices(undefined)}
+        />
+      ) : null}
+      {amountInvoices ? (
+        <SetAmountModal
+          invoices={amountInvoices.filter(i => !isClosed(i))}
+          skipped={amountInvoices.filter(isClosed).length}
+          saving={saving}
+          onOk={onSetAmount}
+          onCancel={() => setAmountInvoices(undefined)}
         />
       ) : null}
     </>

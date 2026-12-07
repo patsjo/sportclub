@@ -54,6 +54,26 @@ export interface IInvoicePayment {
   leftToPay: number;
 }
 
+/**
+ * The details for a payment from abroad (IBAN, BIC/SWIFT, the bank and the account holder), the ones that are set.
+ * The IBAN in groups of 4 to be read and typed. Empty without IBAN and BIC.
+ */
+export const foreignPaymentLines = (
+  invoice: Pick<IInvoiceProps, 'iban' | 'bic' | 'bankName'>,
+  accountHolder: string
+): string[] => {
+  const iban = invoice.iban?.replace(/\s/g, '').toUpperCase();
+  const bic = invoice.bic?.replace(/\s/g, '').toUpperCase();
+  if (!iban && !bic) return [];
+  return [
+    `${i18next.t('invoice.fromAbroad')}:`,
+    ...(iban ? [`IBAN: ${iban.replace(/(.{4})(?=.)/g, '$1 ')}`] : []),
+    ...(bic ? [`BIC/SWIFT: ${bic}`] : []),
+    ...(invoice.bankName?.trim() ? [`${i18next.t('invoice.bank')}: ${invoice.bankName.trim()}`] : []),
+    `${i18next.t('invoice.accountHolder')}: ${accountHolder}`
+  ];
+};
+
 const paidColor = '#2e7d32';
 const partlyPaidColor = '#e65100';
 
@@ -382,7 +402,11 @@ const getPdfDocDefinition = async (
                   text: invoiceMetaData.dueDate.format(dateFormat),
                   style: 'bold'
                 },
-                [invoiceMetaData.accountType, invoiceMetaData.swishNumber ? 'Swish' : undefined]
+                [
+                  invoiceMetaData.accountType,
+                  invoiceMetaData.iban?.trim() ? 'IBAN' : undefined,
+                  invoiceMetaData.swishNumber ? 'Swish' : undefined
+                ]
                   .filter(method => method != null)
                   .join(', '),
                 clubInfo.organisationNumber,
@@ -413,6 +437,9 @@ const getPdfDocDefinition = async (
           ]
         : [headerData]
     });
+    // Without the column of the club discount when nothing has a discount (e.g. a map bought with an invoice)
+    const withDiscount = printObject.details.some(detail => detail.totalFee !== detail.feeToClub);
+    const discountColumn = (column: Column): Column[] => (withDiscount ? [column] : []);
     docDefinition.content.push({
       style: 'tableStyle',
       layout: 'borderLayout',
@@ -423,7 +450,7 @@ const getPdfDocDefinition = async (
             {
               columns: [
                 {
-                  width: '52%',
+                  width: withDiscount ? '52%' : '64%',
                   alignment: 'left',
                   text: i18next.t('invoice.desription') ?? ''
                 },
@@ -437,11 +464,11 @@ const getPdfDocDefinition = async (
                   alignment: 'right',
                   text: i18next.t('invoice.totalFee') ?? ''
                 },
-                {
+                ...discountColumn({
                   width: '12%',
                   alignment: 'right',
                   text: i18next.t('invoice.clubDiscount') ?? ''
-                },
+                }),
                 {
                   width: '12%',
                   alignment: 'right',
@@ -463,7 +490,7 @@ const getPdfDocDefinition = async (
             {
               columns: [
                 {
-                  width: '52%',
+                  width: withDiscount ? '52%' : '64%',
                   alignment: 'left',
                   text: detail.description ?? ''
                 },
@@ -477,11 +504,11 @@ const getPdfDocDefinition = async (
                   alignment: 'right',
                   text: feeFormat(detail.totalFee)
                 },
-                {
+                ...discountColumn({
                   width: '12%',
                   alignment: 'right',
                   text: feeFormat(detail.totalFee - detail.feeToClub)
-                },
+                }),
                 {
                   width: '12%',
                   alignment: 'right',
@@ -550,7 +577,13 @@ const getPdfDocDefinition = async (
                           text: `Swish: ${invoiceMetaData.swishNumber}`,
                           style: 'bold'
                         }
-                      : null
+                      : null,
+                    ...foreignPaymentLines(invoiceMetaData, clubInfo.name).map((text, index) => ({
+                      text,
+                      fontSize: 9,
+                      italics: index === 0,
+                      margin: [0, index === 0 ? 6 : 0, 0, 0] as [number, number, number, number]
+                    }))
                   ].filter(stack => stack != null)
                 },
                 ...(qrColumns.length > 0 ? [{ width: 'auto', columns: qrColumns, columnGap: 10 } as Column] : [])
@@ -585,6 +618,25 @@ const getPdfDocDefinition = async (
   });
   return docDefinition;
 };
+
+/** The document of the invoices (the same layout as getInvoicePdf), more content can be added before it is made */
+export const getInvoiceDocDefinition = (
+  logo: string | null,
+  clubInfo: IClubInfoProps,
+  invoiceMetaData: IInvoiceMetadata,
+  printObjects: IInvoicePrintObject[],
+  pdfSettings: IPdfSettings
+): Promise<TDocumentDefinitions> =>
+  getPdfDocDefinition(
+    '',
+    logo,
+    clubInfo,
+    invoiceMetaData,
+    printObjects,
+    pdfSettings,
+    () => {},
+    () => {}
+  );
 
 export const getInvoicePdf = async (
   proxyurl: string,

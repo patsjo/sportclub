@@ -127,11 +127,14 @@ const DownloadOrder = observer(({ url, order, onNew }: IDownloadOrderProps) => {
       style={{ padding: '16px 0' }}
       icon={<CheckCircleTwoTone twoToneColor="#52c41a" />}
       title={
-        order.status === 'ADMIN'
-          ? t('mapExport.AdminOrder')
-          : order.status === 'FREE'
-            ? t('mapExport.FreeOrder')
-            : t('mapExport.Paid')
+        // The responsible prints the maps (the link of the mail)
+        order.delivery === 'PRINT'
+          ? t('mapExport.PrintDownloadTitle', { date: order.printDate })
+          : order.status === 'ADMIN'
+            ? t('mapExport.AdminOrder')
+            : order.status === 'FREE'
+              ? t('mapExport.FreeOrder')
+              : t('mapExport.Paid')
       }
       extra={
         <Space vertical size="middle" style={{ width: '100%', maxWidth: 620, textAlign: 'left' }}>

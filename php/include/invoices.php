@@ -134,11 +134,15 @@ function invoiceStatusFromPaid($iStatus, $iTotal, $iPaidAmount)
   return $closed ? $iStatus : 'UNPAID';
 }
 
-// $iEventDate YYYY-MM-DD (the date of the payment, refund or cancellation), null = today
-function addInvoiceHistory($iInvoiceId, $iOldStatus, $iNewStatus, $iOldPaidAmount, $iNewPaidAmount, $iComment, $iSwishPaymentId, $iChangedByUserId, $iEventDate = null)
+// $iEventDate YYYY-MM-DD (the date of the payment, refund or cancellation), null = today. $iOldAmount and
+// $iNewAmount only when the amount is changed (the columns are missing until the last part of patch 2.8 is run).
+function addInvoiceHistory($iInvoiceId, $iOldStatus, $iNewStatus, $iOldPaidAmount, $iNewPaidAmount, $iComment, $iSwishPaymentId, $iChangedByUserId, $iEventDate = null,
+                           $iOldAmount = null, $iNewAmount = null)
 {
+  $amounts = is_null($iNewAmount) ? array('', '') :
+             array(', OLD_AMOUNT, NEW_AMOUNT', ', ' . number_format(invoiceMoney($iOldAmount), 2, '.', '') . ', ' . number_format(invoiceMoney($iNewAmount), 2, '.', ''));
   sqlQueryOrError(sprintf("INSERT INTO INVOICE_HISTORY (INVOICE_ID, OLD_STATUS, NEW_STATUS, OLD_PAID_AMOUNT, NEW_PAID_AMOUNT, EVENT_DATE, " .
-                          "COMMENT, SWISH_PAYMENT_ID, CHANGED_BY_USER_ID, CRE_DATE) VALUES (%d, %s, '%s', %s, %s, %s, %s, %s, %s, NOW())",
+                          "COMMENT, SWISH_PAYMENT_ID, CHANGED_BY_USER_ID, CRE_DATE" . $amounts[0] . ") VALUES (%d, %s, '%s', %s, %s, %s, %s, %s, %s, NOW()" . $amounts[1] . ")",
                           $iInvoiceId,
                           is_null($iOldStatus) ? 'NULL' : "'" . \db\mysql_real_escape_string($iOldStatus) . "'",
                           \db\mysql_real_escape_string($iNewStatus),
@@ -400,6 +404,92 @@ function applySwishPaymentToMapOrder($iOrderId, $iAmount, $iPaymentId, $iDatePai
                           is_null($iDatePaid) ? 'NOW()' : "'" . \db\mysql_real_escape_string($iDatePaid) . "'",
                           \db\mysql_real_escape_string($iPaymentId),
                           $iOrderId));
+  // Printed by the club: the responsible gets the order when it is paid, and it is paid (by itself)
+  if ($status == 'PAID' && $order['STATUS'] == 'UNPAID')
+  {
+    sendMapOrderPrintMail($iOrderId, 'Betald med Swish' . (is_null($iDatePaid) ? '' : ' ' . substr($iDatePaid, 0, 10)) . '.');
+    setMapOrderPrintStatus($iOrderId, 'PAID', null, 'ORDERED');
+  }
+}
+
+// The statuses of a printed map, in order
+function mapOrderPrintStatuses()
+{
+  return array('ORDERED', 'PAID', 'PRINTED', 'DELIVERED');
+}
+
+// Has the database the status of the printed maps (MAP_ORDERS.PRINT_STATUS and MAP_ORDER_HISTORY, the last part of
+// sportclub_patch_2.8.sql)
+function mapOrderHasPrintStatus()
+{
+  static $has = null;
+  if (is_null($has))
+  {
+    $result = \db\mysql_query("SHOW COLUMNS FROM MAP_ORDERS LIKE 'PRINT_STATUS'");
+    $table = \db\mysql_query("SHOW TABLES LIKE 'MAP_ORDER_HISTORY'");
+    $has = $result !== false && \db\mysql_num_rows($result) > 0 && $table !== false && \db\mysql_num_rows($table) > 0;
+  }
+  return $has;
+}
+
+// The status of a printed map (a row of MAP_ORDERS): an order from before the status was ORDERED when it isn't paid,
+// else PAID
+function mapOrderPrintStatus($iRow)
+{
+  if (isset($iRow['PRINT_STATUS']) && !is_null($iRow['PRINT_STATUS']) && $iRow['PRINT_STATUS'] != '')
+  {
+    return $iRow['PRINT_STATUS'];
+  }
+  return $iRow['STATUS'] == 'UNPAID' ? 'ORDERED' : 'PAID';
+}
+
+// The status of a printed map is changed, saved in MAP_ORDER_HISTORY with by whom (null = by itself, e.g. paid with
+// Swish). Only from $iOnlyFrom when it is given (paid doesn't undo printed). $iFirst: the order is made, its first
+// status (by the buyer). Nothing when the map isn't printed, the status is the same or the database has no status.
+function setMapOrderPrintStatus($iOrderId, $iStatus, $iUserId, $iOnlyFrom = null, $iFirst = false)
+{
+  if (!mapOrderHasPrintStatus() || !in_array($iStatus, mapOrderPrintStatuses(), true))
+  {
+    return false;
+  }
+  $order = sqlFirstRow(sprintf("SELECT STATUS, DELIVERY, PRINT_STATUS FROM MAP_ORDERS WHERE ORDER_ID = %d", $iOrderId));
+  if (is_null($order) || $order['DELIVERY'] != 'PRINT')
+  {
+    return false;
+  }
+  $old = $iFirst ? null : mapOrderPrintStatus($order);
+  if ((!is_null($iOnlyFrom) && $old !== $iOnlyFrom) || $old === $iStatus)
+  {
+    return false;
+  }
+  sqlQueryOrError(sprintf("UPDATE MAP_ORDERS SET PRINT_STATUS = '%s' WHERE ORDER_ID = %d", $iStatus, $iOrderId));
+  sqlQueryOrError(sprintf("INSERT INTO MAP_ORDER_HISTORY (ORDER_ID, OLD_STATUS, NEW_STATUS, CHANGED_BY_USER_ID, CRE_DATE) " .
+                          "VALUES (%d, %s, '%s', %s, NOW())", $iOrderId, is_null($old) ? 'NULL' : "'" . $old . "'", $iStatus,
+                          is_null($iUserId) || intval($iUserId) <= 0 ? 'NULL' : intval($iUserId)));
+  return true;
+}
+
+// The printed maps of an order are mailed once to the responsible (the text is made with the order, see
+// mapExportPrintMailText), with how it is paid. Nothing when the order isn't printed or the mail is already sent.
+function sendMapOrderPrintMail($iOrderId, $iPaymentText)
+{
+  $order = sqlFirstRow(sprintf("SELECT * FROM MAP_ORDERS WHERE ORDER_ID = %d", $iOrderId));
+  $from = invoiceSetting('GetInvoiceEmailFrom');
+  if (is_null($order) || !isset($order['DELIVERY']) || $order['DELIVERY'] != 'PRINT' || !is_null($order['PRINT_MAIL_SENT_DATE']) ||
+      $from == '' || is_null($order['PRINT_EMAIL']) || $order['PRINT_EMAIL'] == '')
+  {
+    return false;
+  }
+  $eol = "\r\n";
+  $headers = 'From: ' . $from . $eol . 'MIME-Version: 1.0' . $eol . 'Content-Type: text/plain; charset=UTF-8' . $eol .
+             'Content-Transfer-Encoding: 8bit' . $eol;
+  $subject = 'Utskrivna kartor K' . intval($iOrderId) . ' till ' . $order['PRINT_DATE'];
+  if (!@mail($order['PRINT_EMAIL'], encodeMailHeader($subject), $order['PRINT_MAIL_TEXT'] . $eol . $iPaymentText . $eol, $headers))
+  {
+    return false;
+  }
+  sqlQueryOrError(sprintf("UPDATE MAP_ORDERS SET PRINT_MAIL_SENT_DATE = NOW() WHERE ORDER_ID = %d", $iOrderId));
+  return true;
 }
 
 // The users that see the invoice and have an email

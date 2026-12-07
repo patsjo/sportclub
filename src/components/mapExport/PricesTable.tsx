@@ -37,7 +37,11 @@ const PricesTable = ({ value, onChange, soldAs }: IPricesTableProps) => {
         {
           title: t('mapExport.Quality'),
           key: 'quality',
-          render: (_, row) => `${t(`mapExport.Quality${row.quality}`)} ${row.paper}`
+          // Stays when the prices scroll sideways on a phone
+          fixed: 'start',
+          render: (_, row) => (
+            <span style={{ whiteSpace: 'nowrap' }}>{`${t(`mapExport.Quality${row.quality}`)} ${row.paper}`}</span>
+          )
         },
         ...(soldAs
           ? []

@@ -197,6 +197,10 @@ export const resources = {
         leftToPay: 'LEFT TO PAY',
         qrScanBank: 'Scan with your bank app ({{type}})',
         qrScanSwish: 'Scan with the Swish app',
+        fromAbroad: 'Payment from abroad',
+        accountHolder: 'Account holder',
+        bank: 'Bank',
+        mapPreview: 'Preview',
         generatePdf: 'Generate PDF'
       },
       map: {
@@ -1014,6 +1018,10 @@ export const resources = {
         leftToPay: 'KVAR ATT BETALA',
         qrScanBank: 'Skanna med din bankapp ({{type}})',
         qrScanSwish: 'Skanna med Swish-appen',
+        fromAbroad: 'Betalning från utlandet',
+        accountHolder: 'Kontohavare',
+        bank: 'Bank',
+        mapPreview: 'Förhandsvisning',
         generatePdf: 'Skapar PDF'
       },
       map: {

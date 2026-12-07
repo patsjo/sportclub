@@ -57,6 +57,13 @@ def num(v):
     return "0" if s in ("-0", "") else s
 
 
+def num1(v):
+    """A coordinate of the map: 0.1 m (0.01 mm on the paper at 1:10 000, 0.025 mm at 1:4000), the PDF is smaller."""
+    s = "%.1f" % v
+    s = s.rstrip("0").rstrip(".")
+    return "0" if s in ("-0", "") else s
+
+
 def num6(v):
     s = "%.6f" % v
     s = s.rstrip("0").rstrip(".")
@@ -136,14 +143,14 @@ def path_ops(a, kinds, dx, dy):
     j = 0
     for k in kinds:
         if k == "M":
-            out.append("%s %s m" % (num(xs[j]), num(ys[j])))
+            out.append("%s %s m" % (num1(xs[j]), num1(ys[j])))
             j += 1
         elif k == "L":
-            out.append("%s %s l" % (num(xs[j]), num(ys[j])))
+            out.append("%s %s l" % (num1(xs[j]), num1(ys[j])))
             j += 1
         elif k == "C":
-            out.append("%s %s %s %s %s %s c" % (num(xs[j]), num(ys[j]), num(xs[j + 1]), num(ys[j + 1]),
-                                              num(xs[j + 2]), num(ys[j + 2])))
+            out.append("%s %s %s %s %s %s c" % (num1(xs[j]), num1(ys[j]), num1(xs[j + 1]), num1(ys[j + 1]),
+                                              num1(xs[j + 2]), num1(ys[j + 2])))
             j += 3
         else:
             out.append("h")
@@ -153,11 +160,11 @@ def path_ops(a, kinds, dx, dy):
 def ellipse_ops(cx, cy, r):
     k = KAPPA * r
     return ("%s %s m\n%s %s %s %s %s %s c\n%s %s %s %s %s %s c\n%s %s %s %s %s %s c\n%s %s %s %s %s %s c\nh"
-            % (num(cx + r), num(cy),
-               num(cx + r), num(cy + k), num(cx + k), num(cy + r), num(cx), num(cy + r),
-               num(cx - k), num(cy + r), num(cx - r), num(cy + k), num(cx - r), num(cy),
-               num(cx - r), num(cy - k), num(cx - k), num(cy - r), num(cx), num(cy - r),
-               num(cx + k), num(cy - r), num(cx + r), num(cy - k), num(cx + r), num(cy)))
+            % (num1(cx + r), num1(cy),
+               num1(cx + r), num1(cy + k), num1(cx + k), num1(cy + r), num1(cx), num1(cy + r),
+               num1(cx - k), num1(cy + r), num1(cx - r), num1(cy + k), num1(cx - r), num1(cy),
+               num1(cx - r), num1(cy - k), num1(cx - k), num1(cy - r), num1(cx), num1(cy - r),
+               num1(cx + k), num1(cy - r), num1(cx + r), num1(cy - k), num1(cx + r), num1(cy)))
 
 
 CAPS = {"butt": 0, "round": 1, "square": 2}
@@ -225,6 +232,10 @@ class MapSvg:
                 pid = "%s|%s" % (self.key(), p.get("id"))
                 self.patterns[p.get("id")] = (pid, pattern_def(p, self.ox, self.oy))
         self.groups = list(mp)
+        # Over the lower purple of the course (ocad_to_svg, overprint.py): bit 1 on a forest map, 2 on a sprint map,
+        # None when an SVG made before doesn't tell (then the tiles of the map have no markers)
+        flags = [g.get("data-overprint") for g in self.groups]
+        self.overprint = [int(f) for f in flags] if flags and all(f is not None and f.isdigit() for f in flags) else None
 
     def key(self):
         return re.sub(r"[^A-Za-z0-9]+", "_", self.name)[:40]
@@ -492,6 +503,7 @@ class Tiler:
         self.tiles = {}      # (x, y) -> {map key: list of op strings}
         self.patterns = {}   # (x, y) -> set of pattern ids
         self.pattern_defs = {}
+        self.layered = set()   # the maps with the markers of their colours
 
     def tile_range(self, x0, y0, x1, y1):
         s = self.size
@@ -529,12 +541,16 @@ class Tiler:
                     st = state.get((tx, ty))
                     if st is None:
                         st = state[(tx, ty)] = {"ops": [], "group": None, "batch": None, "batch_ops": []}
-                    self.emit(st, tx, ty, gi, op, kind, style, geom)
+                    self.emit(st, tx, ty, gi, op, kind, style, geom, m.overprint)
         for (tx, ty), st in state.items():
             self.flush(st)
             if st["group"] is not None and st.get("opacity", 1) < 0.999:
                 st["ops"].append("Q")
+            if m.overprint is not None:
+                st["ops"].append("%@E")
             self.tiles.setdefault((tx, ty), {})[mkey] = "\n".join(st["ops"])
+        if m.overprint is not None:
+            self.layered.add(mkey)
         return n
 
     def flush(self, st):
@@ -558,13 +574,16 @@ class Tiler:
         st["batch"] = None
         st["batch_ops"] = []
 
-    def emit(self, st, tx, ty, gi, op, kind, style, geom):
+    def emit(self, st, tx, ty, gi, op, kind, style, geom, overprint=None):
         dx, dy = self.origin(tx, ty)
         if st["group"] != gi:
             self.flush(st)
             if st["group"] is not None and st.get("opacity", 1) < 0.999:
                 st["ops"].append("Q")
             st["group"] = gi
+            if overprint is not None:
+                # A colour begins (a PDF comment): the server draws the colours over the lower purple after the course
+                st["ops"].append("%@L:" + str(overprint[gi]))
             st["opacity"] = op
             if op < 0.999:
                 st["ops"].append("q /@G:%s@ gs" % num6(op))
@@ -731,6 +750,10 @@ def main():
         pats = sorted(tiler.patterns.get((tx, ty), ()))
         head = {"v": 1, "z": a.zoom, "x": tx, "y": ty, "size": round(S, 6), "full": full,
                 "cells": cells, "maps": [names[k] for k in keys]}
+        # Every map in the tile marks its colours (%@L:<flags> where a colour begins, %@E where the map ends), so the
+        # server can draw the course between them
+        if all(k in tiler.layered for k in keys):
+            head["overprint"] = True
         if not full:
             head["cover"] = rings_of(cov, ox, oy)
         if pats:

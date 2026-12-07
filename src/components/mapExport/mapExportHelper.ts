@@ -1,10 +1,13 @@
 /** The calculations of the map export, the same as php/include/mapExport.php (the server decides, this draws) */
 
+import dayjs, { Dayjs } from 'dayjs';
 import { IAnyLayer, IMapExportFrameProps, IMapTileLayerProps } from '../../models/mobxClubModel';
 import {
   CourseControlType,
   ICourseControl,
   IMapLayout,
+  IMapPackage,
+  IMapPrintInfo,
   IMapPrices,
   IMapVectorTiles,
   IMapYears,
@@ -269,6 +272,20 @@ export const lowestOldPrice = (prices: IMapPrices, oldPrices: IMapPrices) => {
 
 export const formatScale = (scale: number) => `1:${scale.toLocaleString('sv-SE').replace(/\s/g, ' ')}`;
 
+/**
+ * The scales a training package is sold in, largest number first: the scales of the OCAD courses (their layouts), and
+ * the base scale of the package when a course has no layouts (XML/PNG, the base scale is chosen first) or no course is
+ * there. The base scale is not forced on the OCAD courses.
+ */
+export const packageScales = (p: Pick<IMapPackage, 'scale' | 'courses'>) => {
+  const scales = new Set(p.courses.flatMap(course => (course.layouts ?? []).map(layout => layout.scale)));
+  if (p.courses.length === 0 || p.courses.some(course => !course.layouts?.length)) scales.add(p.scale);
+  return [...scales].sort((a, b) => b - a);
+};
+
+/** "1:10 000, 1:7 500" */
+export const formatScales = (scales: number[]) => scales.map(formatScale).join(', ');
+
 /** "2008–2024", or "2019" when it is one year (as the copyright on the server) */
 export const formatYears = (years: IMapYears | [number, number]) => {
   const [from, to] = Array.isArray(years) ? years : [years.from, years.to];
@@ -446,3 +463,27 @@ export const imageExtent = (image: {
   xmax: lngOf(image.left + image.width * image.pixelSize),
   ymax: latOf(image.top)
 });
+
+/** The first date of the training the printed maps can be ordered for (YYYY-MM-DD), the days from today */
+export const printFirstDate = (days: number, today: Dayjs = dayjs()) =>
+  today.startOf('day').add(Math.max(0, days), 'day').format('YYYY-MM-DD');
+
+/** The last date (YYYY-MM-DD), a year from today as the server */
+export const printLastDate = (today: Dayjs = dayjs()) => today.startOf('day').add(1, 'year').format('YYYY-MM-DD');
+
+/** A phone number as the server accepts it, e.g. 070-123 45 67 or +46 70 123 45 67 */
+export const validPrintPhone = (phone: string) => /^\+?[0-9][0-9 ()-]{5,}$/.test(phone.trim());
+
+/** What is missing of the order of printed maps, as the server checks it (undefined = nothing) */
+export const printInfoProblem = (
+  info: IMapPrintInfo,
+  days: number,
+  today: Dayjs = dayjs()
+): 'date' | 'early' | 'late' | 'name' | 'phone' | undefined => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(info.date)) return 'date';
+  if (info.date < printFirstDate(days, today)) return 'early';
+  if (info.date > printLastDate(today)) return 'late';
+  if (!info.name.trim()) return 'name';
+  if (!validPrintPhone(info.phone)) return 'phone';
+  return undefined;
+};
