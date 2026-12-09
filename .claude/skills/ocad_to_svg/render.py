@@ -1,7 +1,9 @@
 """Render an OcdFile to SVG primitives per colour, in OCAD's drawing order."""
 import math
+import os
 import random
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
@@ -9,9 +11,69 @@ import overprint
 from geo import Geo
 from geom import (PL, intersect_ranges, line_pattern, offset, pieces_points, point_in_poly_many,
                   dist_to_rings, split_parts, subpath)
+from simplify import cost, mercator_tolerance, simplify_subpath
 from ocd_reader import (OT_AREA, OT_FTEXT, OT_LINE, OT_LTEXT, OT_POINT, OT_RECT, OT_UTEXT, SE_AREA,
                         SE_CIRCLE, SE_DOT, SE_LINE, ST_AREA, ST_LINE, ST_LTEXT, ST_POINT, ST_RECT,
                         ST_TEXT, X_AREA, X_LEFT, Y_CORNER, Y_DASH, Y_RIGHT, Pt)
+
+# The coordinates of the vector tiles (svg_to_tiles.py num1) are rounded to this (Mercator metres)
+TILE_STEP = 0.1
+# The paths are simplified in this many processes (one per core), in batches of this many paths
+WORKERS = os.cpu_count() or 1
+BATCH = 400
+
+
+def num(v, digits):
+    s = "%.*f" % (digits, v)
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    if s in ("-0", ""):
+        s = "0"
+    return s
+
+
+def simplify_batch(task):
+    """Worker: [path] with path = [(start, segs, closed)] (local Mercator metres) -> ([d], points before, after)."""
+    paths, tol, digits = task
+    out = []
+    n_in = n_out = 0
+    for subpaths in paths:
+        done = []
+        for start, segs, closed in subpaths:
+            n_in += cost(segs)
+            segs = simplify_subpath(start, segs, closed, tol)
+            n_out += cost(segs)
+            done.append((start, segs, closed))
+        out.append(format_d(done, digits))
+    return out, n_in, n_out
+
+
+def format_d(subpaths, digits):
+    """[(start, segs, closed)] -> SVG path data: absolute M, then relative l / c on the grid of 10^-digits."""
+    q = 10 ** digits
+    out = []
+
+    def grid(p):
+        return int(round(p[0] * q)), int(round(p[1] * q))
+
+    for start, segs, closed in subpaths:
+        cur = grid(start)
+        out.append("M%s %s" % (num(cur[0] / q, digits), num(cur[1] / q, digits)))
+        for s in segs:
+            if s[0] == "C":
+                c = [grid(p) for p in s[1:]]
+                out.append("c%s %s %s %s %s %s" % tuple(
+                    num(v / q, digits) for v in (c[0][0] - cur[0], c[0][1] - cur[1], c[1][0] - cur[0],
+                                                 c[1][1] - cur[1], c[2][0] - cur[0], c[2][1] - cur[1])))
+                cur = c[2]
+                continue
+            x, y = grid(s[1])
+            if (x, y) != cur:
+                out.append("l%s %s" % (num((x - cur[0]) / q, digits), num((y - cur[1]) / q, digits)))
+            cur = (x, y)
+        if closed:
+            out.append("z")
+    return "".join(out)
 
 CAPS = {0: ("butt", "bevel"), 1: ("round", "round"), 2: ("butt", "bevel"), 3: ("round", "round"),
         4: ("butt", "miter"), 6: ("butt", "round")}
@@ -31,14 +93,29 @@ def elem_style(flags):
     return "butt", "bevel"
 
 
+class Path:
+    """A path of Canvas.path_d, until Canvas.finish() has made it SVG path data."""
+    __slots__ = ("index",)
+
+    def __init__(self, index):
+        self.index = index
+
+
 class Canvas:
     """Collects primitives per colour. Geometry is given in paper space."""
 
-    def __init__(self, geo, colors, digits=2):
+    def __init__(self, geo, colors, digits=1, tolerance=0.5):
         self.geo, self.colors, self.digits = geo, colors, digits
         # content is written relative to a whole-metre origin (exact in float32)
         o = geo.xy([[geo.c0[0], geo.c0[1]]])[0]
         self.origin = np.array([round(o[0] / 1000.0) * 1000.0, round(o[1] / 1000.0) * 1000.0])
+        # How far a point may move when the paths are simplified (simplify.py): `tolerance` metres on the ground, in
+        # Mercator metres at the map, less what the rounding can add (this SVG and the 0.1 m of the vector tiles)
+        rounding = math.sqrt(0.5) * (10.0 ** -digits + TILE_STEP)
+        self.tol = mercator_tolerance(tolerance, -self.origin[1], rounding) if tolerance > 0 else 0.0
+        self.points_in = 0                 # points before and after the simplification (a curve has three)
+        self.points_out = 0
+        self.paths = []                    # the paths to simplify (path_d), made SVG path data by finish()
         self.items = defaultdict(list)     # colour number -> [(kind, key, payload)]
         self.patterns = {}                 # id -> svg
         self.lo = np.array([np.inf, np.inf])
@@ -53,58 +130,63 @@ class Canvas:
 
     # --- coordinate output ---------------------------------------------------
     def _num(self, v):
-        s = "%.*f" % (self.digits, v)
-        if "." in s:
-            s = s.rstrip("0").rstrip(".")
-        if s in ("-0", ""):
-            s = "0"
-        return s
+        return num(v, self.digits)
 
     def path_d(self, subpaths, pad=0.0):
-        """subpaths: [(pts, closed)] with pts [(x, y, kind)] or [(x, y)]."""
+        """subpaths: [(pts, closed)] with pts [(x, y, kind)] or [(x, y)] -> a Path, made SVG path data by finish()
+        (the paths are simplified within self.tol there, simplify.py), or None when there are no points."""
         flat = []
         for pts, _ in subpaths:
             flat.extend((p[0], p[1]) for p in pts)
         if not flat:
-            return ""
-        xy = self.geo.xy(np.array(flat))
-        q = 10 ** self.digits
-        r = np.round((xy - self.origin) * q).astype(np.int64)
-        self.lo = np.minimum(self.lo, xy.min(axis=0) - pad)
-        self.hi = np.maximum(self.hi, xy.max(axis=0) + pad)
-        out = []
+            return None
+        xy = self.geo.xy(np.array(flat)) - self.origin
+        self.lo = np.minimum(self.lo, xy.min(axis=0) + self.origin - pad)
+        self.hi = np.maximum(self.hi, xy.max(axis=0) + self.origin + pad)
+        path = []
         i = 0
-        num = self._num
-        cur = None
         for pts, closed in subpaths:
             if not pts:
                 continue
-            x0, y0 = r[i]
-            out.append("M%s %s" % (num(x0 / q), num(y0 / q)))
-            cur = (x0, y0)
+            start = xy[i]
+            segs = []
             j = 1
             i += 1
             n = len(pts)
             while j < n:
                 kind = pts[j][2] if len(pts[j]) > 2 else 0
                 if kind == 1 and j + 2 < n:
-                    c = r[i:i + 3]
-                    out.append("c%s %s %s %s %s %s" % tuple(
-                        num(v / q) for v in (c[0][0] - cur[0], c[0][1] - cur[1], c[1][0] - cur[0],
-                                             c[1][1] - cur[1], c[2][0] - cur[0], c[2][1] - cur[1])))
-                    cur = (c[2][0], c[2][1])
+                    segs.append(("C", xy[i], xy[i + 1], xy[i + 2]))
                     i += 3
                     j += 3
                     continue
-                x, y = r[i]
-                if (x, y) != cur:
-                    out.append("l%s %s" % (num((x - cur[0]) / q), num((y - cur[1]) / q)))
-                cur = (x, y)
+                segs.append(("L", xy[i]))
                 i += 1
                 j += 1
-            if closed:
-                out.append("z")
-        return "".join(out)
+            path.append((start, segs, closed))
+        self.paths.append(path)
+        return Path(len(self.paths) - 1)
+
+    def finish(self, workers=None):
+        """Simplify all paths (in `workers` processes, default one per core) and put their SVG path data in the
+        items."""
+        workers = WORKERS if workers is None else workers
+        tasks = [(self.paths[a:a + BATCH], self.tol, self.digits) for a in range(0, len(self.paths), BATCH)]
+        if workers > 1 and len(tasks) > 1:
+            with ProcessPoolExecutor(min(workers, len(tasks))) as ex:
+                results = list(ex.map(simplify_batch, tasks))
+        else:
+            results = [simplify_batch(t) for t in tasks]
+        ds = []
+        for d, n_in, n_out in results:
+            ds.extend(d)
+            self.points_in += n_in
+            self.points_out += n_out
+        self.paths = []
+        for items in self.items.values():
+            for i, (kind, key, d) in enumerate(items):
+                if isinstance(d, Path):
+                    items[i] = (kind, key, ds[d.index])
 
     # --- primitives ------------------------------------------------------------
     def stroke(self, color, width, subpaths, cap="butt", join="bevel"):
@@ -201,7 +283,7 @@ def rot(x, y, ca, sa):
 
 
 class Renderer:
-    def __init__(self, ocd, digits=2):
+    def __init__(self, ocd, digits=1, tolerance=0.5):
         self.ocd = ocd
         self.sym = ocd.symbols
         self.colors = ocd.colors
@@ -212,7 +294,7 @@ class Renderer:
         if not self.geo.mercator:
             self.to_mercator_paper()
             self.geo = Geo(self.merc_georef, self.extent())
-        self.cv = Canvas(self.geo, self.colors, digits)
+        self.cv = Canvas(self.geo, self.colors, digits, tolerance)
         self.rng = random.Random(4760)
         self.text = None
 
@@ -283,6 +365,7 @@ class Renderer:
                 self.draw_object(o)
             except Exception as e:  # keep going, report
                 self.cv.warn("object %s failed: %s" % (o.sym / 1000, e))
+        self.cv.finish()
         return self.cv
 
     def draw_object(self, o):

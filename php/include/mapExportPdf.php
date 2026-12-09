@@ -22,8 +22,6 @@
 //#                       a large map never is in memory     #
 //#  - tiling patterns for the vector maps (the area         #
 //#    structures, e.g. the dots of rough open land)         #
-//#  - layers (optional content) the reader can show and     #
-//#    hide, e.g. the base maps and the course               #
 //#  - georeferenced pages (ISO 32000 geospatial, a viewport #
 //#    over the map in EPSG:3857), for GPS apps and GIS      #
 //# The text is Helvetica (one of the standard fonts of PDF, #
@@ -37,6 +35,7 @@
 //# 2026-11-30  PatSjo  Tiling patterns (vector maps)        #
 //# 2026-12-02  PatSjo  Colour key masks (OpenStreetMap)     #
 //# 2026-12-04  PatSjo  Layers and georeferenced pages       #
+//# 2026-12-08  PatSjo  No layers (wrong order in readers)   #
 //############################################################
 
 // Frees a GD image, only needed before PHP 8 (imagedestroy is deprecated in PHP 8.5)
@@ -140,21 +139,6 @@ function mapExportPdfString($iText)
   return '(' . strtr($iText, array('\\' => '\\\\', '(' => '\\(', ')' => '\\)', "\r" => '\\r', "\n" => '\\n')) . ')';
 }
 
-// A text string of PDF (e.g. the name of a layer) from UTF-8: UTF-16BE with its byte order mark, any character works
-function mapExportPdfTextString($iText)
-{
-  $text = false;
-  if (function_exists('mb_convert_encoding'))
-  {
-    $text = mb_convert_encoding($iText, 'UTF-16BE', 'UTF-8');
-  }
-  elseif (function_exists('iconv'))
-  {
-    $text = @iconv('UTF-8', 'UTF-16BE', $iText);
-  }
-  return $text === false ? mapExportPdfString(mapExportToWinAnsi($iText)) : '<FEFF' . strtoupper(bin2hex($text)) . '>';
-}
-
 // EPSG:3857 (WGS 84 / Pseudo-Mercator, the projection of the tiles) as WKT, the coordinate system of a georeferenced page
 define('MAP_EXPORT_EPSG_3857_WKT',
        'PROJCS["WGS 84 / Pseudo-Mercator",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,' .
@@ -242,11 +226,6 @@ class MapExportPdfPage
   public $forms = array();
   // Temporary files of the images, deleted when the PDF is written
   public $tempFiles = array();
-  // The layers (optional content) the reader can show and hide: key => the name in the reader, in the order of the
-  // list of layers in the reader (see defineLayers)
-  public $layerNames = array();
-  // The layers drawn on the page: key => the name of its property in the content
-  public $layers = array();
   // The map rectangle on the page (mm) and the longitude and latitude of its edges, null = not georeferenced
   public $georef = null;
   private $tempDir;
@@ -270,33 +249,6 @@ class MapExportPdfPage
   public function insert($iAt, $iOperators)
   {
     $this->content = substr($this->content, 0, $iAt) . $iOperators . substr($this->content, $iAt);
-  }
-
-  // The layers that can be drawn on the page (key => the name in the reader), in the order of the list in the reader.
-  // Only the layers that something is drawn in are in the PDF.
-  public function defineLayers($iNames)
-  {
-    $this->layerNames = $iNames;
-  }
-
-  // The operators that begin a layer (one of defineLayers), '' when there is no such layer. Everything up to
-  // endLayer() is in it, as q and Q they must be in pairs. A layer can be begun several times on the page.
-  public function beginLayer($iKey)
-  {
-    if (!isset($this->layerNames[$iKey]))
-    {
-      return '';
-    }
-    if (!isset($this->layers[$iKey]))
-    {
-      $this->layers[$iKey] = 'OC' . (count($this->layers) + 1);
-    }
-    return '/OC /' . $this->layers[$iKey] . " BDC\n";
-  }
-
-  public function endLayer($iKey)
-  {
-    return isset($this->layerNames[$iKey]) ? "EMC\n" : '';
   }
 
   // The map is the rectangle ($iX, $iY, $iWidth, $iHeight in mm) on the page, its edges are at the longitudes $iWest
@@ -665,25 +617,14 @@ function mapExportWritePdf($iFile, $iPages, $iTitle)
   {
     $fontIds[$name] = $nextId++;
   }
-  // The layers drawn on any page (key => the name in the reader), in the order of defineLayers
-  $definedLayers = array();
-  $usedLayers = array();
   $georeferenced = false;
   foreach ($iPages as $page)
   {
-    $definedLayers += $page->layerNames;
-    $usedLayers += $page->layers;
     $georeferenced = $georeferenced || !is_null($page->georef);
-  }
-  $layerNames = array_intersect_key($definedLayers, $usedLayers);
-  $layerIds = array();
-  foreach ($layerNames as $key => $layerName)
-  {
-    $layerIds[$key] = $nextId++;
   }
   $gcsId = $georeferenced ? $nextId++ : 0;
 
-  // 1.7 with the extension of Adobe for the geospatial measure (/Subtype /GEO), 1.5 for the layers
+  // 1.7 with the extension of Adobe for the geospatial measure (/Subtype /GEO)
   $write("%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
   $beginObject = function ($iId) use (&$offsets, &$position, $write) {
     $offsets[$iId] = $position;
@@ -694,11 +635,6 @@ function mapExportWritePdf($iFile, $iPages, $iTitle)
   {
     $beginObject($fontIds[$name]);
     $write('<< /Type /Font /Subtype /Type1 /BaseFont /' . $baseFont . " /Encoding /WinAnsiEncoding >>\nendobj\n");
-  }
-  foreach ($layerNames as $key => $layerName)
-  {
-    $beginObject($layerIds[$key]);
-    $write('<< /Type /OCG /Name ' . mapExportPdfTextString($layerName) . " >>\nendobj\n");
   }
   if ($georeferenced)
   {
@@ -823,15 +759,6 @@ function mapExportWritePdf($iFile, $iPages, $iTitle)
       }
       $resources .= ' >>';
     }
-    if (count($page->layers) > 0)
-    {
-      $resources .= ' /Properties <<';
-      foreach ($page->layers as $key => $property)
-      {
-        $resources .= ' /' . $property . ' ' . $layerIds[$key] . ' 0 R';
-      }
-      $resources .= ' >>';
-    }
     $pageId = $nextId++;
     $beginObject($pageId);
     $write(sprintf("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Contents %d 0 R /Resources << %s >>%s >>\nendobj\n",
@@ -852,13 +779,6 @@ function mapExportWritePdf($iFile, $iPages, $iTitle)
   $beginObject($infoId);
   $write('<< /Title ' . mapExportPdfString(mapExportToWinAnsi($iTitle)) . ' /Producer (sportclub) /CreationDate (D:' . date('YmdHis') . ") >>\nendobj\n");
   $catalog = '/Type /Catalog /Pages ' . $pagesId . ' 0 R';
-  if (count($layerIds) > 0)
-  {
-    $ocgs = implode(' ', array_map(function ($iId) {
-      return $iId . ' 0 R';
-    }, $layerIds));
-    $catalog .= ' /OCProperties << /OCGs [' . $ocgs . '] /D << /Order [' . $ocgs . '] /ON [' . $ocgs . '] >> >>';
-  }
   if ($georeferenced)
   {
     $catalog .= ' /Extensions << /ADBE << /BaseVersion /1.7 /ExtensionLevel 3 >> >>';
@@ -998,12 +918,6 @@ class MapExportSvg
     $style['fill-opacity'] *= $groupOpacity;
     $style['stroke-opacity'] *= $groupOpacity;
 
-    // data-pdf-layer="key": the element is in the layer (see MapExportPdfPage::defineLayers)
-    $layer = $iElement->getAttribute('data-pdf-layer');
-    if ($layer != '')
-    {
-      $this->page->add($this->page->beginLayer($layer));
-    }
     $this->page->add("q\n");
     if ($iElement->hasAttribute('transform'))
     {
@@ -1068,10 +982,6 @@ class MapExportSvg
         }
     }
     $this->page->add("Q\n");
-    if ($layer != '')
-    {
-      $this->page->add($this->page->endLayer($layer));
-    }
   }
 
   // The style of the element, the attributes and the style attribute over the inherited

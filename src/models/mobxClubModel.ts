@@ -68,6 +68,21 @@ export interface IClubInfoProps {
   city: string;
 }
 
+/**
+ * The account the invoices are paid to. Not in the club config (it is sent to every browser): php/include/paymentAccount.php
+ * on the server, loaded when somebody logs in (settings/jsonSettingsQuery.php, iKey PAYMENT_ACCOUNT). A value set in the
+ * club config is used when the server has none.
+ */
+export type PaymentAccountKeys = 'account' | 'accountType' | 'iban' | 'bic' | 'bankName' | 'swishNumber';
+export const paymentAccountKeys: PaymentAccountKeys[] = [
+  'account',
+  'accountType',
+  'iban',
+  'bic',
+  'bankName',
+  'swishNumber'
+];
+
 export interface IInvoiceProps {
   breakMonthDay: string;
   daysToDueDate: number;
@@ -560,6 +575,8 @@ export interface IMobxClubModel extends Omit<IMobxClubModelProps, 'map' | 'modul
   raceClubs?: IRaceClubs;
   eventor?: Eventor;
   setRaceClubs: (raceClubs: IRaceClubsProps) => void;
+  /** The account from the server over the one in the club config, undefined = only the club config (logged out) */
+  setPaymentAccount: (account?: Partial<Record<PaymentAccountKeys, unknown>>) => void;
   module: (name: ModuleNameTypes) => IModule | undefined;
 }
 
@@ -589,6 +606,8 @@ export class MobxClubModel implements IMobxClubModel {
   clubInfo: IClubInfoProps;
   settings?: ISettingsProps;
   mapExport?: IMapExportProps;
+  /** The invoice settings in the club config, before the account from the server */
+  private configInvoice: IInvoiceProps;
 
   constructor(options: PickRequired<IMobxClubModelProps, 'title' | 'logo' | 'theme' | 'clubInfo'>) {
     const { title, logo, theme, map, modules, raceClubs, eventor, invoice, clubInfo, ...rest } = options;
@@ -606,6 +625,7 @@ export class MobxClubModel implements IMobxClubModel {
       daysToDueDate: 31,
       ...invoice
     };
+    this.configInvoice = this.invoice;
 
     if (options?.theme?.typography.useNextVariants === undefined) this.theme.typography.useNextVariants = true;
 
@@ -635,13 +655,26 @@ export class MobxClubModel implements IMobxClubModel {
       clubInfo: observable,
       settings: observable,
       mapExport: observable,
-      setRaceClubs: actionBound
+      setRaceClubs: actionBound,
+      setPaymentAccount: actionBound
     });
   }
 
   setRaceClubs(raceClubs: IRaceClubsProps) {
     this.raceClubs = new RaceClubs(raceClubs);
     if (this.eventor?.organisationId) this.raceClubs.setSelectedClubByEventorId(this.eventor.organisationId);
+  }
+
+  setPaymentAccount(account?: Partial<Record<PaymentAccountKeys, unknown>>) {
+    const invoice: IInvoiceProps = { ...this.configInvoice };
+    paymentAccountKeys.forEach(key => {
+      const value = account?.[key];
+      if (typeof value !== 'string' || value.trim() === '') return;
+      if (key === 'accountType') {
+        if (value === 'Bankgiro' || value === 'PlusGirot') invoice.accountType = value;
+      } else invoice[key] = value.trim();
+    });
+    this.invoice = invoice;
   }
 
   module(name: ModuleNameTypes) {

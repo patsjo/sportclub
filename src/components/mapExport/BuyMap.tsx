@@ -3,7 +3,9 @@ import {
   CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
+  DownOutlined,
   EnvironmentOutlined,
+  NodeIndexOutlined,
   PlusOutlined,
   RightOutlined
 } from '@ant-design/icons';
@@ -15,6 +17,7 @@ import {
   Col,
   DatePicker,
   Descriptions,
+  Dropdown,
   Empty,
   Form,
   Input,
@@ -41,6 +44,8 @@ import {
   IMapLayerYears,
   IMapYears,
   IMapExportConfigResponse,
+  IMapExportTrack,
+  IMapTrackPage,
   IMapOrderRequest,
   IMapOrderStatus,
   IMapPackage,
@@ -85,6 +90,7 @@ import {
   formatYears,
   frameName,
   gridEstimate,
+  gridPages,
   IPageEstimate,
   lowestOldPrice,
   lowestPrice,
@@ -94,12 +100,15 @@ import {
   printFirstDate,
   printInfoProblem,
   printLastDate,
+  latOf,
+  lngOf,
   sharpnessDpi
 } from './mapExportHelper';
 import { IStoredMapOrder, removeStoredMapOrder, storedMapOrders, storeMapOrder } from './mapExportStorage';
 import { relayMaps } from './ocad/relay';
 import PreviewCarousel, { IPreviewSlide } from './PreviewCarousel';
 import QualityExamples from './QualityExamples';
+import { autoTrackPages, trackGroups, TrackPagesMode } from './trackLayout';
 
 type StepKey = 'product' | 'courses' | 'paper' | 'extent' | 'pay' | 'download';
 
@@ -146,6 +155,12 @@ const ProductCard = styled(Card)<{ $selected: boolean }>`
     flex-direction: column;
     gap: 8px;
   }
+`;
+
+// Room above and beside the cards: the content of the wizard scrolls and cuts what is outside it, the chosen card has a
+// ring and a card under the mouse is lifted with a shadow
+const ProductCards = styled.div`
+  padding: 8px 4px 4px;
 `;
 
 const CardFooter = styled.div`
@@ -216,6 +231,30 @@ const courseFacts = (course: IMapCourse) =>
 const MAP_TITLE_MAX_LENGTH = 50;
 const characterCount = (text: string) => [...text].length;
 
+/** The symbol of a track as a small picture */
+const TrackSymbol = ({ track }: { track: IMapExportTrack }) =>
+  track.symbolSvg ? (
+    <img
+      alt=""
+      width={16}
+      height={16}
+      style={{ verticalAlign: 'middle' }}
+      src={`data:image/svg+xml;utf8,${encodeURIComponent(track.symbolSvg)}`}
+    />
+  ) : null;
+
+/** The two lines of a track in its colour */
+const TrackLines = styled.span<{ $color: string }>`
+  display: inline-block;
+  width: 22px;
+  height: 7px;
+  vertical-align: middle;
+  border-top: 2px solid ${props => props.$color};
+  border-bottom: 2px solid ${props => props.$color};
+`;
+
+const trackKm = (meters: number) => `${(meters / 1000).toLocaleString('sv-SE', { maximumFractionDigits: 1 })} km`;
+
 /** 1 to max pages across or down */
 const pageCountOptions = (max: number) =>
   Array.from({ length: Math.max(1, max) }, (_, index) => ({ value: index + 1, label: String(index + 1) }));
@@ -244,6 +283,13 @@ const BuyMap = observer(() => {
   const [center, setCenter] = useState<{ lng: number; lat: number }>();
   const [grid, setGrid] = useState({ cols: 1, rows: 1 });
   const [copies, setCopies] = useState(1);
+  // The map with running or ski tracks: the tracks, the orientation (AUTO: each page its own) and the pages around them
+  const [withTracks, setWithTracks] = useState(false);
+  const [trackIds, setTrackIds] = useState<string[]>([]);
+  const [trackOrientation, setTrackOrientation] = useState<MapOrientationChoice>('AUTO');
+  // All chosen tracks together on as few pages as possible, or one track per page
+  const [trackMode, setTrackMode] = useState<TrackPagesMode>('TOGETHER');
+  const [trackPages, setTrackPages] = useState<{ key: string; pages?: IMapTrackPage[] | null; error?: string }>();
   // The courses of a training package
   const [choices, setChoices] = useState<ICourseChoice[]>([]);
   const [nextKey, setNextKey] = useState(1);
@@ -381,6 +427,63 @@ const BuyMap = observer(() => {
     const relay = mapPackage?.courses.find(c => c.courseId === choice.courseId)?.relay;
     return relay ? relayMaps(relay, choice.firstTeam ?? 1, choice.teams ?? 1, choice.legs ?? []) : undefined;
   };
+  // The tracks that can be on the map, the chosen ones in their order
+  const tracks = useMemo(() => config?.tracks ?? [], [config?.tracks]);
+  const chosenTrackIds = tracks.filter(track => trackIds.includes(track.trackId)).map(track => track.trackId);
+  const chosenTracks = tracks.filter(track => trackIds.includes(track.trackId));
+  // The pages around the tracks on the paper in the scale (placed in the browser as the pages of a course)
+  const trackKey = withTracks
+    ? JSON.stringify([
+        chosenTrackIds,
+        trackMode,
+        scale,
+        paper,
+        frameId,
+        trackOrientation,
+        config?.maxCols,
+        config?.maxRows
+      ])
+    : undefined;
+  const currentTrackPages = trackPages && trackPages.key === trackKey ? trackPages : undefined;
+  useEffect(() => {
+    if (!config || !trackKey || chosenTrackIds.length === 0 || !['extent', 'pay'].includes(step)) return;
+    if (trackPages?.key === trackKey) return;
+    let cancelled = false;
+    const frameLayouts = config.layouts.filter(l => !l.frame || !frameId || l.frame === frameId);
+    autoTrackPages(
+      tracks,
+      chosenTrackIds,
+      trackMode,
+      scale,
+      paper,
+      frameLayouts,
+      { maxCols: config.maxCols, maxRows: config.maxRows, overlapMm: config.overlapMm },
+      trackOrientation === 'AUTO' ? undefined : trackOrientation
+    )
+      .then(pages => !cancelled && setTrackPages({ key: trackKey, pages }))
+      .catch(e => !cancelled && setTrackPages({ key: trackKey, error: errorText(e) }));
+    return () => {
+      cancelled = true;
+    };
+    // The key has all the choices
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config, trackKey, step]);
+  // The pages as rectangles in the map (as the server places them, each page in its own orientation)
+  const trackPageRects = useMemo(
+    () =>
+      config && currentTrackPages?.pages
+        ? currentTrackPages.pages.map((page, index) => {
+            const pageLayout = findLayout(config.layouts, paper, page.orientation, frameId);
+            const rect = pageLayout
+              ? gridPages(pageLayout, scale, lngOf(page.x), latOf(page.y), 1, 1, 0)[0]
+              : undefined;
+            return rect ? { ...rect, index } : undefined;
+          })
+        : undefined,
+    [config, currentTrackPages, frameId, paper, scale]
+  );
+  const mapPageCount = withTracks ? (currentTrackPages?.pages?.length ?? 0) : grid.cols * grid.rows;
+
   const request: IMapOrderRequest | undefined = mapPackage
     ? choices.length > 0
       ? {
@@ -405,30 +508,53 @@ const BuyMap = observer(() => {
           })
         }
       : undefined
-    : center
-      ? {
-          quality,
-          osm: withOsm,
-          ...deliveryRequest,
-          items: [
-            {
-              layerId,
-              packageId: null,
-              courseId: null,
-              paper,
-              orientation,
-              scale,
-              lng: center.lng,
-              lat: center.lat,
-              cols: grid.cols,
-              rows: grid.rows,
-              copies,
-              mapTitle,
-              frame: frameId
-            }
-          ]
-        }
-      : undefined;
+    : withTracks
+      ? currentTrackPages?.pages
+        ? {
+            quality,
+            osm: withOsm,
+            ...deliveryRequest,
+            items: [
+              {
+                layerId,
+                packageId: null,
+                courseId: null,
+                paper,
+                orientation: trackOrientation,
+                scale,
+                copies,
+                mapTitle,
+                frame: frameId,
+                trackIds: chosenTrackIds,
+                trackPages: currentTrackPages.pages
+              }
+            ]
+          }
+        : undefined
+      : center
+        ? {
+            quality,
+            osm: withOsm,
+            ...deliveryRequest,
+            items: [
+              {
+                layerId,
+                packageId: null,
+                courseId: null,
+                paper,
+                orientation,
+                scale,
+                lng: center.lng,
+                lat: center.lat,
+                cols: grid.cols,
+                rows: grid.rows,
+                copies,
+                mapTitle,
+                frame: frameId
+              }
+            ]
+          }
+        : undefined;
   const requestKey = request ? JSON.stringify(request) : undefined;
 
   // What the server says (pages, price, the map in the quality) a moment after a change
@@ -450,7 +576,7 @@ const BuyMap = observer(() => {
   const currentQuote = quote && quote.key === requestKey ? quote : undefined;
   // Paid with an invoice instead of Swish: not free, not an administrator, the server can mail the invoice
   const quoteAmount = currentQuote?.response?.amount;
-  const invoicePossible = !!config?.invoiceEnabled && !config.isAdmin && quoteAmount !== undefined && quoteAmount > 0;
+  const invoicePossible = !!config?.invoiceEnabled && quoteAmount !== undefined && quoteAmount > 0;
   const byInvoice = invoicePossible && (payMethod === 'INVOICE' || !config?.swishEnabled);
   const email = (invoiceEmail ?? config?.buyerEmail ?? '').trim();
   const emailValid = email.length <= 128 && /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email);
@@ -480,6 +606,7 @@ const BuyMap = observer(() => {
   const restart = () => {
     setStep('product');
     setPackageId(undefined);
+    setWithTracks(false);
     setChoices([]);
     setCenter(undefined);
     setGrid({ cols: 1, rows: 1 });
@@ -493,9 +620,10 @@ const BuyMap = observer(() => {
     setDelivery('PDF');
   };
 
-  const chooseProduct = (id: number | null) => {
+  const chooseProduct = (id: number | null, onTracks = false) => {
     const newPackage = config?.packages.find(p => p.packageId === id);
     setPackageId(id);
+    setWithTracks(!newPackage && onTracks);
     setChoices([]);
     setCenter(undefined);
     setGrid({ cols: 1, rows: 1 });
@@ -605,16 +733,17 @@ const BuyMap = observer(() => {
     [url]
   );
 
-  const onPay = () => {
+  // Paid with Swish, or (an administrator, asAdmin) taken without paying
+  const onPay = (asAdmin = false) => {
     if (!request) return;
     setOrderError(undefined);
     // The same order again when nothing is changed (e.g. the payment was cancelled)
-    if (order && orderKey === payKey && order.status === 'UNPAID') {
+    if (!asAdmin && order && orderKey === payKey && order.status === 'UNPAID') {
       setPaying(true);
       return;
     }
     setOrdering(true);
-    post<IMapOrderStatus>({ ...request, ...printRequest, iType: 'ORDER' })
+    post<IMapOrderStatus>({ ...request, ...printRequest, iType: 'ORDER', asAdmin })
       .then(response => {
         if (!response) return;
         setOrder(response);
@@ -657,6 +786,7 @@ const BuyMap = observer(() => {
           ...request,
           ...printRequest,
           iType: 'ORDER',
+          asAdmin: false,
           paymentMethod: 'INVOICE',
           email,
           dueDays: clubModel.invoice.daysToDueDate
@@ -793,57 +923,84 @@ const BuyMap = observer(() => {
 
   const productStep = (
     <>
-      <Row gutter={[12, 12]}>
-        <Col xs={24} sm={12} lg={8}>
-          <ProductCard
-            $selected={packageId === null}
-            title={
-              <Space>
-                <EnvironmentOutlined />
-                {t('mapExport.MapOnly')}
-              </Space>
-            }
-            onClick={() => chooseProduct(null)}
-          >
-            <Typography.Text>{t('mapExport.MapOnlyInfo')}</Typography.Text>
-            {yearsLines(mapYearsTexts)}
-            <CardFooter>
-              <Space vertical size={0}>
-                <Typography.Text strong>{priceText(config.prices)}</Typography.Text>
-                {oldPrices && oldLowest !== undefined ? (
-                  <Typography.Text type="secondary">
-                    {t('mapExport.OldPriceFrom', {
-                      year: oldPrices.breakYear,
-                      price: oldLowest === 0 ? t('mapExport.Free') : formatMoney(oldLowest)
-                    })}
-                  </Typography.Text>
-                ) : null}
-              </Space>
-              {chooseButton}
-            </CardFooter>
-          </ProductCard>
-        </Col>
-        {config.packages.map(p => (
-          <Col key={p.packageId} xs={24} sm={12} lg={8}>
+      <ProductCards>
+        <Row gutter={[12, 12]}>
+          <Col xs={24} sm={12} lg={8}>
             <ProductCard
-              $selected={packageId === p.packageId}
-              title={p.title}
-              extra={<Tag>{t('mapExport.TrainingPackage')}</Tag>}
-              onClick={() => chooseProduct(p.packageId)}
+              $selected={packageId === null && !withTracks}
+              title={
+                <Space>
+                  <EnvironmentOutlined />
+                  {t('mapExport.MapOnly')}
+                </Space>
+              }
+              onClick={() => chooseProduct(null)}
             >
-              {p.description ? <Typography.Text>{p.description}</Typography.Text> : null}
-              <Typography.Text type="secondary">
-                {t('mapExport.Courses', { count: p.courses.length })} · {formatScales(packageScales(p))}
-              </Typography.Text>
-              {p.years ? yearsLines([{ text: yearsText(p.years) }]) : null}
+              <Typography.Text>{t('mapExport.MapOnlyInfo')}</Typography.Text>
+              {yearsLines(mapYearsTexts)}
               <CardFooter>
-                <Typography.Text strong>{priceText(p.prices)}</Typography.Text>
+                <Space vertical size={0}>
+                  <Typography.Text strong>{priceText(config.prices)}</Typography.Text>
+                  {oldPrices && oldLowest !== undefined ? (
+                    <Typography.Text type="secondary">
+                      {t('mapExport.OldPriceFrom', {
+                        year: oldPrices.breakYear,
+                        price: oldLowest === 0 ? t('mapExport.Free') : formatMoney(oldLowest)
+                      })}
+                    </Typography.Text>
+                  ) : null}
+                </Space>
                 {chooseButton}
               </CardFooter>
             </ProductCard>
           </Col>
-        ))}
-      </Row>
+          {tracks.length > 0 ? (
+            <Col xs={24} sm={12} lg={8}>
+              <ProductCard
+                $selected={packageId === null && withTracks}
+                title={
+                  <Space>
+                    <NodeIndexOutlined />
+                    {t('mapExport.MapWithTracks')}
+                  </Space>
+                }
+                onClick={() => chooseProduct(null, true)}
+              >
+                <Typography.Text>{t('mapExport.MapWithTracksInfo')}</Typography.Text>
+                <Typography.Text type="secondary">
+                  {t('mapExport.TrackCount', { count: tracks.length })}
+                  {' · '}
+                  {[...new Set(tracks.map(track => track.trackCenter).filter(center => center))].join(', ')}
+                </Typography.Text>
+                <CardFooter>
+                  <Typography.Text strong>{priceText(config.prices)}</Typography.Text>
+                  {chooseButton}
+                </CardFooter>
+              </ProductCard>
+            </Col>
+          ) : null}
+          {config.packages.map(p => (
+            <Col key={p.packageId} xs={24} sm={12} lg={8}>
+              <ProductCard
+                $selected={packageId === p.packageId}
+                title={p.title}
+                extra={<Tag>{t('mapExport.TrainingPackage')}</Tag>}
+                onClick={() => chooseProduct(p.packageId)}
+              >
+                {p.description ? <Typography.Text>{p.description}</Typography.Text> : null}
+                <Typography.Text type="secondary">
+                  {t('mapExport.Courses', { count: p.courses.length })} · {formatScales(packageScales(p))}
+                </Typography.Text>
+                {p.years ? yearsLines([{ text: yearsText(p.years) }]) : null}
+                <CardFooter>
+                  <Typography.Text strong>{priceText(p.prices)}</Typography.Text>
+                  {chooseButton}
+                </CardFooter>
+              </ProductCard>
+            </Col>
+          ))}
+        </Row>
+      </ProductCards>
       {purchases.length > 0 || (myMapsError && myMapsError.loginKey === loginKey) ? (
         <>
           <Typography.Title level={5} style={{ marginTop: 24 }}>
@@ -954,7 +1111,11 @@ const BuyMap = observer(() => {
       : courseExtent
         ? { lng: (courseExtent.xmin + courseExtent.xmax) / 2, lat: (courseExtent.ymin + courseExtent.ymax) / 2 }
         : undefined
-    : center;
+    : withTracks
+      ? currentTrackPages?.pages?.length
+        ? { lng: lngOf(currentTrackPages.pages[0].x), lat: latOf(currentTrackPages.pages[0].y) }
+        : undefined
+      : center;
   const pageSize = (
     forPaper: MapPaper,
     forOrientation: MapOrientation,
@@ -1242,8 +1403,72 @@ const BuyMap = observer(() => {
     });
   };
 
+  // The tracks of each track centre, a centre can be chosen at once
+  const trackChoice = withTracks ? (
+    <Form.Item label={t('mapExport.ChooseTracks')} extra={t('mapExport.ChooseTracksInfo')}>
+      <Rows>
+        {trackGroups(
+          tracks,
+          tracks.map(track => track.trackId)
+        ).map(group => {
+          const ids = group.map(track => track.trackId);
+          const chosen = ids.filter(id => trackIds.includes(id)).length;
+          return (
+            <RowItem key={group[0].trackCenter} style={{ display: 'block' }}>
+              <Checkbox
+                checked={chosen === ids.length}
+                indeterminate={chosen > 0 && chosen < ids.length}
+                onChange={e =>
+                  setTrackIds(old =>
+                    e.target.checked
+                      ? [...old.filter(id => !ids.includes(id)), ...ids]
+                      : old.filter(id => !ids.includes(id))
+                  )
+                }
+              >
+                <Typography.Text strong>{group[0].trackCenter || t('mapExport.Tracks')}</Typography.Text>
+              </Checkbox>
+              <div style={{ paddingLeft: 24 }}>
+                {group.map(track => (
+                  <div key={track.trackId}>
+                    <Checkbox
+                      checked={trackIds.includes(track.trackId)}
+                      onChange={e =>
+                        setTrackIds(old =>
+                          e.target.checked ? [...old, track.trackId] : old.filter(id => id !== track.trackId)
+                        )
+                      }
+                    >
+                      <Space size={6}>
+                        <TrackSymbol track={track} />
+                        <TrackLines $color={track.color} />
+                        <span>{track.name}</span>
+                        <Typography.Text type="secondary">{trackKm(track.length)}</Typography.Text>
+                      </Space>
+                    </Checkbox>
+                  </div>
+                ))}
+              </div>
+            </RowItem>
+          );
+        })}
+      </Rows>
+    </Form.Item>
+  ) : null;
+
   const paperStep = (
     <Form layout="vertical" style={{ maxWidth: 640 }}>
+      {trackChoice}
+      {withTracks ? (
+        <Form.Item label={t('mapExport.TrackPages')}>
+          <Radio.Group value={trackMode} onChange={e => setTrackMode(e.target.value as TrackPagesMode)}>
+            <Space vertical size={4}>
+              <Radio value="TOGETHER">{t('mapExport.TracksTogether')}</Radio>
+              <Radio value="EACH">{t('mapExport.TrackPerPage')}</Radio>
+            </Space>
+          </Radio.Group>
+        </Form.Item>
+      ) : null}
       {layers.length > 1 ? (
         <Form.Item label={t('mapExport.Map')}>
           <Radio.Group value={layerId} onChange={e => setChosenLayerId(e.target.value)}>
@@ -1276,18 +1501,33 @@ const BuyMap = observer(() => {
         </Radio.Group>
       </Form.Item>
       <Form.Item label={t('mapExport.Orientation')}>
-        <Radio.Group
-          value={orientation}
-          optionType="button"
-          buttonStyle="solid"
-          onChange={e => setOrientation(e.target.value)}
-        >
-          {mapOrientations.map(o => (
-            <Radio.Button key={o} value={o}>
-              {t(`mapExport.${o}`)}
-            </Radio.Button>
-          ))}
-        </Radio.Group>
+        {withTracks ? (
+          <Radio.Group
+            value={trackOrientation}
+            optionType="button"
+            buttonStyle="solid"
+            onChange={e => setTrackOrientation(e.target.value)}
+          >
+            {(['AUTO', ...mapOrientations] as MapOrientationChoice[]).map(o => (
+              <Radio.Button key={o} value={o}>
+                {t(`mapExport.${o}`)}
+              </Radio.Button>
+            ))}
+          </Radio.Group>
+        ) : (
+          <Radio.Group
+            value={orientation}
+            optionType="button"
+            buttonStyle="solid"
+            onChange={e => setOrientation(e.target.value)}
+          >
+            {mapOrientations.map(o => (
+              <Radio.Button key={o} value={o}>
+                {t(`mapExport.${o}`)}
+              </Radio.Button>
+            ))}
+          </Radio.Group>
+        )}
       </Form.Item>
       <Form.Item label={t('mapExport.Scale')}>
         <Segmented
@@ -1428,13 +1668,80 @@ const BuyMap = observer(() => {
       <Spin />
     );
 
+  // The pages around the tracks, placed by themselves: how many, the price, and the pages in the map
+  const trackPoints = chosenTracks.flatMap(track => track.path);
+  const trackExtentStep = withTracks ? (
+    <Space vertical style={{ width: '100%' }} size="small">
+      {!currentTrackPages ? (
+        <Space>
+          <Spin size="small" />
+          <Typography.Text type="secondary">{t('mapExport.PlacingTrackPages')}</Typography.Text>
+        </Space>
+      ) : currentTrackPages.error ? (
+        <Alert showIcon type="error" title={t('mapExport.TrackPagesFailed', { error: currentTrackPages.error })} />
+      ) : !currentTrackPages.pages ? (
+        <Alert
+          showIcon
+          type="warning"
+          title={t('mapExport.TracksDontFit', {
+            pages: config.maxCols * config.maxRows,
+            paper,
+            scale: formatScale(scale)
+          })}
+        />
+      ) : (
+        <Space wrap>
+          <Typography.Text strong>
+            {`${t('mapExport.PageCount', { count: mapPageCount })}, ${formatMoney(
+              mapQuote && !mapQuote.error && mapQuote.amount !== undefined
+                ? mapQuote.amount
+                : (mapPrice(prices, quality, paper, mapPageCount, copies) ?? 0)
+            )}`}
+          </Typography.Text>
+          {!currentQuote ? <Spin size="small" /> : null}
+          {defaultPlace ? (
+            <Typography.Text type="secondary">
+              {pageSize(
+                paper,
+                currentTrackPages.pages[0].orientation,
+                mapQuote?.zoom ?? effectiveZoom(qualityZoom(quality), baseZoom, scale, defaultPlace.lat),
+                scale
+              )}
+            </Typography.Text>
+          ) : null}
+        </Space>
+      )}
+      <Typography.Text type="secondary">{t('mapExport.TrackPagesInfo')}</Typography.Text>
+      {mapQuote?.error ? <Alert showIcon type="error" title={mapQuote.error} /> : null}
+      {currentQuote?.error ? <Alert showIcon type="error" title={currentQuote.error} /> : null}
+      {layout && trackPoints.length > 0 ? (
+        <ExtentMap
+          layer={layer}
+          layout={layout}
+          scale={scale}
+          lng={(Math.min(...trackPoints.map(p => p[0])) + Math.max(...trackPoints.map(p => p[0]))) / 2}
+          lat={(Math.min(...trackPoints.map(p => p[1])) + Math.max(...trackPoints.map(p => p[1]))) / 2}
+          cols={1}
+          rows={1}
+          overlapMm={config.overlapMm}
+          circleMm={5}
+          coverage={mapQuote?.coverage}
+          pageNotes={pageNotes(mapQuote)}
+          noMapText={t('mapExport.NoMap')}
+          fixedPages={trackPageRects?.filter(rect => rect !== undefined) ?? []}
+          tracks={chosenTracks}
+          onMove={() => undefined}
+        />
+      ) : null}
+    </Space>
+  ) : null;
+
   const amount = currentQuote?.response?.amount;
   // An administrator doesn't pay, and doesn't need Swish
+  // An administrator can also take the map without paying (the menu of the button)
+  const adminFreeDisabled = !quoteOk || amount === undefined || !!printProblem;
   const payDisabled =
-    !quoteOk ||
-    amount === undefined ||
-    (amount > 0 && !config.isAdmin && (byInvoice ? !config.loggedIn || !emailValid : !config.swishEnabled)) ||
-    !!printProblem;
+    adminFreeDisabled || (amount > 0 && (byInvoice ? !config.loggedIn || !emailValid : !config.swishEnabled));
   // The pages of the map grouped by the older maps or not: one group has one price per page, the calculation is shown
   const groups =
     !mapPackage && mapQuote?.pageAmounts && !mapQuote.error
@@ -1556,6 +1863,48 @@ const BuyMap = observer(() => {
       </Form.Item>
     </Form>
   );
+  // Pay (Swish or invoice), or get a free map. An administrator also gets the map without paying in the menu of the
+  // button.
+  const mainPayButton = (
+    <Button
+      type="primary"
+      size="large"
+      disabled={payDisabled}
+      loading={ordering}
+      onClick={() => (byInvoice ? onInvoice() : onPay())}
+    >
+      {amount === 0
+        ? t('mapExport.GetFree')
+        : byInvoice
+          ? t('mapExport.OrderWithInvoice')
+          : t('mapExport.PayWithSwish')}
+    </Button>
+  );
+  const payButton =
+    config.isAdmin && amount !== undefined && amount > 0 ? (
+      <Space.Compact>
+        {mainPayButton}
+        <Dropdown
+          disabled={adminFreeDisabled || ordering}
+          menu={{
+            items: [{ key: 'admin', label: t('mapExport.GetAsAdmin') }],
+            onClick: () => onPay(true)
+          }}
+          placement="bottomRight"
+        >
+          <Button
+            type="primary"
+            size="large"
+            icon={<DownOutlined />}
+            aria-label={t('mapExport.GetAsAdmin')}
+            title={t('mapExport.GetAsAdmin')}
+          />
+        </Dropdown>
+      </Space.Compact>
+    ) : (
+      mainPayButton
+    );
+
   const payStep = (
     <Row gutter={[24, 16]}>
       <Col xs={24} md={12} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
@@ -1627,7 +1976,7 @@ const BuyMap = observer(() => {
               {!mapPackage && !printing && price.available && groups.length <= 1 ? (
                 <Typography.Text type="secondary">
                   {t('mapExport.PriceCalculation', {
-                    pages: grid.cols * grid.rows,
+                    pages: mapPageCount,
                     base: formatMoney(price.base),
                     extra: copies - 1,
                     copy: formatMoney(price.copy),
@@ -1704,21 +2053,7 @@ const BuyMap = observer(() => {
             <Alert showIcon type="warning" title={t('mapExport.NotPaid')} />
           ) : null}
           <Space wrap>
-            <Button
-              type="primary"
-              size="large"
-              disabled={payDisabled}
-              loading={ordering}
-              onClick={byInvoice ? onInvoice : onPay}
-            >
-              {amount === 0
-                ? t('mapExport.GetFree')
-                : config.isAdmin
-                  ? t('mapExport.GetAsAdmin')
-                  : byInvoice
-                    ? t('mapExport.OrderWithInvoice')
-                    : t('mapExport.PayWithSwish')}
-            </Button>
+            {payButton}
             <Button size="large" onClick={restart}>
               {t('mapExport.Cancel')}
             </Button>
@@ -1834,12 +2169,21 @@ const BuyMap = observer(() => {
 
   const canGoNext =
     (step === 'courses' && quoteOk) ||
-    (step === 'paper' && prices[quality][paper].available && !mapTitleTooLong) ||
+    (step === 'paper' &&
+      prices[quality][paper].available &&
+      !mapTitleTooLong &&
+      (!withTracks || chosenTrackIds.length > 0)) ||
     (step === 'extent' && quoteOk);
 
   return (
     <FullScreenWizard
-      title={`${t('mapExport.BuyMap')}${mapPackage && step !== 'product' ? ` – ${mapPackage.title}` : ''}`}
+      title={`${t('mapExport.BuyMap')}${
+        mapPackage && step !== 'product'
+          ? ` – ${mapPackage.title}`
+          : withTracks && step !== 'product'
+            ? ` – ${t('mapExport.MapWithTracks')}`
+            : ''
+      }`}
       steps={
         isMobile ? (
           <Typography.Text type="secondary">
@@ -1891,7 +2235,7 @@ const BuyMap = observer(() => {
       {step === 'product' ? productStep : null}
       {step === 'courses' ? coursesStep : null}
       {step === 'paper' ? paperStep : null}
-      {step === 'extent' ? extentStep : null}
+      {step === 'extent' ? (withTracks ? trackExtentStep : extentStep) : null}
       {step === 'pay' ? payStep : null}
       {step === 'download' && invoiced ? invoicedStep : null}
       {step === 'download' && !invoiced && printedStep ? printedStep : null}

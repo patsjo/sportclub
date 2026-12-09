@@ -306,6 +306,35 @@ export interface IMapExportConfigResponse {
   oldPrices?: IMapOldPrices | null;
   /** The map without a course printed by the club (null = not printed, missing from an older server) */
   print?: IMapPrintSettings | null;
+  /** The running and ski tracks of the club that can be on the map (missing from an older server) */
+  tracks?: IMapExportTrack[];
+}
+
+/** A running or ski track of the club (MAP_TRACKS) as the server draws it on the map */
+export interface IMapExportTrack {
+  trackId: string;
+  name: string;
+  trackCenter: string;
+  /** The colour of its two lines (#rrggbb) */
+  color: string;
+  /** Its symbol, null when the server can't draw it */
+  symbolSvg: string | null;
+  /** The length on the ground (m) */
+  length: number;
+  /** The line (lng, lat) */
+  path: [number, number][];
+}
+
+/** A page around the tracks, placed by the web: its middle (Google Mercator) and the place of the legend */
+export interface IMapTrackPage {
+  /** The pages of each track centre are a part */
+  part: number;
+  orientation: MapOrientation;
+  x: number;
+  y: number;
+  legend: ICourseDescriptionPlace | null;
+  /** The tracks drawn on the page (all chosen tracks when it is missing) */
+  trackIds?: string[];
 }
 
 /**
@@ -355,6 +384,9 @@ export interface IMapOrderItemRequest {
   frame?: string;
   /** A relay course: the map of each team on each leg (team, leg, variant code), one print each */
   relay?: { maps: RelayMap[] };
+  /** The map with running or ski tracks: the tracks and the pages around them */
+  trackIds?: string[];
+  trackPages?: IMapTrackPage[];
 }
 
 /** What is bought, the server checks it and calculates the price */

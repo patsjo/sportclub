@@ -1,7 +1,7 @@
 """Convert OCAD maps (.ocd) to SVG in EPSG:3857 (Google / Web Mercator).
 
 usage: python ocad_to_svg.py [names or paths ...] [--src DIR] [--dst DIR] [--out FILE]
-                             [--preview PNG] [--force] [--digits N]
+                             [--preview PNG] [--force] [--digits N] [--tolerance M]
 
 Without names, every .ocd in --src is converted. Output: <dst>/<name>.svg.
 """
@@ -32,10 +32,10 @@ def generated_by_us(path):
         return False
 
 
-def convert(src, out, digits=2, quiet=False):
+def convert(src, out, digits=1, tolerance=0.5, quiet=False):
     t0 = time.time()
     ocd = OcdFile(src)
-    r = Renderer(ocd, digits)
+    r = Renderer(ocd, digits, tolerance)
     say = (lambda *a: None) if quiet else (lambda *a: print(*a, flush=True))
     say(f"{os.path.basename(src)}: OCAD file version {ocd.version}.{ocd.subversion}, "
         f"scale 1:{ocd.georef['m']:.0f}, EPSG:{r.source_epsg}"
@@ -82,6 +82,9 @@ def convert(src, out, digits=2, quiet=False):
     os.replace(tmp, out)
     say(f"  wrote {out} ({os.path.getsize(out) / 1e6:.1f} MB, {len(r.objects)} objects, "
         f"{w_mm:.0f} x {h_mm:.0f} mm, {time.time() - t0:.1f} s)")
+    if cv.points_in:
+        say(f"  simplified: {cv.points_in} points -> {cv.points_out} ({100.0 * cv.points_out / cv.points_in:.0f} %), "
+            f"points moved at most {tolerance:g} m on the ground" if tolerance > 0 else "  not simplified (--tolerance 0)")
     for msg, n in sorted(r.skipped.items()):
         say(f"  skipped {n}: {msg}")
     for msg, n in sorted(cv.warnings.items()):
@@ -105,7 +108,9 @@ def main():
     ap.add_argument("--preview", help="also write a PNG preview (single map only)")
     ap.add_argument("--preview-width", type=int, default=2400)
     ap.add_argument("--force", action="store_true", help="overwrite SVGs not made by this tool")
-    ap.add_argument("--digits", type=int, default=2, help="decimals of the metre coordinates (default 2 = cm)")
+    ap.add_argument("--digits", type=int, default=1, help="decimals of the metre coordinates (default 1 = dm)")
+    ap.add_argument("--tolerance", type=float, default=0.5,
+                    help="metres on the ground a point may move when the paths are simplified (default 0.5, 0 = off)")
     a = ap.parse_args()
     # The folders of this computer, only the ones that are needed (a test with an .ocd path and --out needs none)
     if a.src is None and (not a.maps or not all(os.path.exists(m) for m in a.maps)):
@@ -139,7 +144,7 @@ def main():
             failed.append(src)
             continue
         try:
-            convert(src, out, a.digits)
+            convert(src, out, a.digits, a.tolerance)
             if a.preview:
                 preview(out, a.preview, a.preview_width)
                 print(f"  preview {a.preview}")

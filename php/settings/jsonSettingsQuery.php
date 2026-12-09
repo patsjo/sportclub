@@ -31,6 +31,23 @@ $json = file_get_contents('php://input');
 // Converts it into a PHP object
 $input = json_decode($json);
 
+// Not saved in the database, the protected file on the server. Only for somebody logged in, it is printed on the
+// invoices (an anonymous visitor gets nothing).
+if (isset($input->iKey) && $input->iKey === 'PAYMENT_ACCOUNT')
+{
+  ValidLogin();
+  include_once($_SERVER["DOCUMENT_ROOT"] . "/include/paymentAccount.php");
+  $account = new stdClass();
+  $account->accountType = GetPaymentAccountType();
+  $account->account = GetPaymentAccount();
+  $account->iban = GetPaymentIban();
+  $account->bic = GetPaymentBic();
+  $account->bankName = GetPaymentBankName();
+  $account->swishNumber = GetPaymentSwishNumber();
+  settingsOutputJson($account);
+  exit(0);
+}
+
 if (!isset($input->iKey) || !in_array($input->iKey, $cSETTINGS))
 {
   settingsError('Felaktig parameter "iKey"');

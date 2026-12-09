@@ -171,6 +171,10 @@ export const resources = {
         ascensionDay: 'Ascension Day'
       },
       invoice: {
+        PaymentAccountFailed:
+          'The account the invoices are paid to could not be loaded ({{url}}): {{error}}. The invoices get {{fallback}}.',
+        PaymentAccountFromConfig: 'the account in the club config',
+        PaymentAccountNone: 'no bankgiro/plusgiro, IBAN or Swish number',
         invoiceTitle: 'Invoice',
         invoiceNumber: 'Invoice no',
         eventFeesSubtitle: 'Event fees for the period {0} to {1}',
@@ -992,6 +996,10 @@ export const resources = {
         ascensionDay: 'Kristi Himmelsfärdsdag'
       },
       invoice: {
+        PaymentAccountFailed:
+          'Kontot som fakturorna betalas till kunde inte hämtas ({{url}}): {{error}}. Fakturorna får {{fallback}}.',
+        PaymentAccountFromConfig: 'kontot i klubbens inställningsfil',
+        PaymentAccountNone: 'inget bankgiro/plusgiro, IBAN eller Swish-nummer',
         invoiceTitle: 'Faktura',
         invoiceNumber: 'Fakt nr',
         eventFeesSubtitle: 'Tävlingsavgifter för perioden {0} till {1}',

@@ -31,6 +31,24 @@ export const mapExportSv = {
   Cancel: 'Avbryt',
   MapOnly: 'Endast karta',
   MapOnlyInfo: 'Orienteringskartan utan banor, i den skala och på den plats du väljer.',
+  MapWithTracks: 'Karta med spår',
+  MapWithTracksInfo:
+    'Orienteringskartan med de löp- och skidspår du väljer och en teckenförklaring i ett hörn. Sidorna läggs automatiskt runt spåren. Samma pris som kartan, per sida och papper.',
+  TrackCount: '{{count}} spår',
+  TrackCount_other: '{{count}} spår',
+  ChooseTracks: 'Spår',
+  TrackPages: 'Sidor',
+  TracksTogether: 'Alla spår tillsammans (så få sidor som möjligt)',
+  TrackPerPage: 'Ett spår per sida',
+  ChooseTracksInfo: 'Välj de spår som ska vara med på kartan.',
+  Tracks: 'Spår',
+  PlacingTrackPages: 'Sidorna läggs runt spåren…',
+  TrackPagesFailed:
+    'Sidorna runt spåren kunde inte beräknas i webbläsaren ({{error}}). Försök igen eller välj färre spår.',
+  TracksDontFit:
+    'Spåren får inte plats på {{pages}} sidor {{paper}} i {{scale}}. Välj färre spår, ett spår per sida, en mindre skala eller ett större papper.',
+  TrackPagesInfo:
+    'Sidorna läggs automatiskt runt spåren som för en bana: så få sidor som möjligt, med teckenförklaringen i det hörn där den täcker minst av spåren.',
   MapDrawnYears: 'Kartorna är ritade mellan {{from}} och {{to}}',
   MapDrawnYear: 'Kartorna är ritade {{year}}',
   MapDrawnYearsLayer: '{{map}}: kartorna är ritade mellan {{from}} och {{to}}',
@@ -40,7 +58,7 @@ export const mapExportSv = {
   Choose: 'Välj',
   Osm: 'Fyll ut med OpenStreetMap där orienteringskartan inte är ritad',
   OsmInfo:
-    'I stället för vitt runt orienteringskartan, på sidor där minst 100 m² av den syns. De sidorna får texten "© OpenStreetMap contributors" längst ned till höger, och i PDF:en är OpenStreetMap ett eget lager.',
+    'I stället för vitt runt orienteringskartan, på sidor där minst 100 m² av den syns. De sidorna får texten "© OpenStreetMap contributors" längst ned till höger.',
   OldPricePerPage:
     'Sidor där mindre än {{percent}} % av sidan är ritad efter {{year}}: {{base}} per sida, extra utskrift {{copy}} per sida',
   PagePrices: 'Pris per sida',
@@ -111,7 +129,7 @@ export const mapExportSv = {
   GetFree: 'Hämta kartan',
   GetAsAdmin: 'Hämta kartan utan att betala',
   AdminNoPayment:
-    'Du är administratör och behöver inte betala. Priset visas som för andra köpare, kartans ram visar att den är uttagen av en administratör.',
+    'Du är administratör: du kan betala som andra köpare, eller hämta kartan utan att betala i menyn vid knappen (pilen). Då visar kartans ram att den är uttagen av en administratör.',
   AdminOrder: 'Kartan är klar att ladda ner (administratör, ingen betalning)',
   SwishOff: 'Betalning med Swish är inte påslaget. Kontakta klubben för att köpa kartan.',
   OrderFailed: 'Kunde inte skapa köpet: {{error}}',
@@ -483,6 +501,24 @@ export const mapExportEn: typeof mapExportSv = {
   Cancel: 'Cancel',
   MapOnly: 'Map only',
   MapOnlyInfo: 'The orienteering map without courses, in the scale and at the place you choose.',
+  MapWithTracks: 'Map with tracks',
+  MapWithTracksInfo:
+    'The orienteering map with the running and ski tracks you choose and a legend in a corner. The pages are placed around the tracks automatically. The same price as the map, per page and paper.',
+  TrackCount: '{{count}} track',
+  TrackCount_other: '{{count}} tracks',
+  ChooseTracks: 'Tracks',
+  TrackPages: 'Pages',
+  TracksTogether: 'All tracks together (as few pages as possible)',
+  TrackPerPage: 'One track per page',
+  ChooseTracksInfo: 'Choose the tracks to have on the map.',
+  Tracks: 'Tracks',
+  PlacingTrackPages: 'Placing the pages around the tracks…',
+  TrackPagesFailed:
+    'The pages around the tracks could not be calculated in the browser ({{error}}). Try again or choose fewer tracks.',
+  TracksDontFit:
+    'The tracks do not fit on {{pages}} pages {{paper}} in {{scale}}. Choose fewer tracks, one track per page, a smaller scale or a larger paper.',
+  TrackPagesInfo:
+    'The pages are placed around the tracks automatically as for a course: as few pages as possible, with the legend in the corner where it covers the least of the tracks.',
   MapDrawnYears: 'The maps are drawn between {{from}} and {{to}}',
   MapDrawnYear: 'The maps are drawn in {{year}}',
   MapDrawnYearsLayer: '{{map}}: the maps are drawn between {{from}} and {{to}}',
@@ -492,7 +528,7 @@ export const mapExportEn: typeof mapExportSv = {
   Choose: 'Choose',
   Osm: 'Fill with OpenStreetMap where the orienteering map is not drawn',
   OsmInfo:
-    'Instead of white around the orienteering map, on pages where at least 100 m² of it is seen. Those pages get the text "© OpenStreetMap contributors" at the bottom right, and in the PDF OpenStreetMap is a layer of its own.',
+    'Instead of white around the orienteering map, on pages where at least 100 m² of it is seen. Those pages get the text "© OpenStreetMap contributors" at the bottom right.',
   OldPricePerPage:
     'Pages where less than {{percent}} % of the page is drawn after {{year}}: {{base}} per page, extra print {{copy}} per page',
   PagePrices: 'Price per page',
@@ -563,7 +599,7 @@ export const mapExportEn: typeof mapExportSv = {
   GetFree: 'Get the map',
   GetAsAdmin: 'Get the map without paying',
   AdminNoPayment:
-    'You are an administrator and do not need to pay. The price is shown as for other buyers, the frame of the map shows it is taken by an administrator.',
+    'You are an administrator: you can pay as other buyers, or get the map without paying in the menu of the button (the arrow). Then the frame of the map shows it is taken by an administrator.',
   AdminOrder: 'The map is ready to download (administrator, no payment)',
   SwishOff: 'Paying with Swish is not turned on. Contact the club to buy the map.',
   OrderFailed: 'Could not create the purchase: {{error}}',

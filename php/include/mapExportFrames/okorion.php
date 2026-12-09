@@ -41,6 +41,7 @@ class MapExportFrame_okorion
   const LOGO_X = 3.94;
   const LOGO_Y = 3.58;
   const LOGO_WIDTH = 24.719;
+  const LOGO_HEIGHT = 27.301;
   // The white around the shield
   const LOGO_EDGE = 0.8;
 
@@ -102,9 +103,13 @@ class MapExportFrame_okorion
       // The copyright above the tops of the waves (3.5 mm over the flat part)
       'attributionRight' => $width - self::MARGIN - self::SIDE_WIDTH * $f - 1,
       'attributionBottom' => $height - self::MARGIN - self::WAVES_HEIGHT * $f - 4.2 * $f,
-      // The tops of the waves over the bottom of the map (left, top, right, bottom)
+      // The tops of the waves over the bottom of the map, and the shield (with its white edge) over the upper left corner
+      // of the map (left, top, right, bottom)
       'overMap' => array(
-        array($x, $height - self::MARGIN - (self::WAVES_HEIGHT + 3.6) * $f, $width - self::MARGIN, $height - self::MARGIN)
+        array($x, $height - self::MARGIN - (self::WAVES_HEIGHT + 3.6) * $f, $width - self::MARGIN, $height - self::MARGIN),
+        array(self::MARGIN + (self::LOGO_X - self::LOGO_EDGE) * $f, $y,
+              self::MARGIN + (self::LOGO_X + self::LOGO_WIDTH + self::LOGO_EDGE) * $f,
+              self::MARGIN + (self::LOGO_Y + self::LOGO_HEIGHT + self::LOGO_EDGE) * $f)
       )
     );
   }

@@ -8,9 +8,9 @@ import VectorSource from 'ol/source/Vector';
 import { Fill, Stroke, Style, Text } from 'ol/style';
 import { useEffect, useMemo, useRef } from 'react';
 import { styled } from 'styled-components';
-import { IMapCourse, IMapLayout } from '../../models/mapExportModel';
+import { IMapCourse, IMapExportTrack, IMapLayout } from '../../models/mapExportModel';
 import { IMapTileLayerProps } from '../../models/mobxClubModel';
-import { gridPages, latOf, lngOf, mercatorX, mercatorY } from './mapExportHelper';
+import { gridPages, IGridPage, latOf, lngOf, mercatorX, mercatorY } from './mapExportHelper';
 
 const courseColor = '#A626FF';
 
@@ -47,6 +47,10 @@ interface IExtentMapProps {
   /** The text on a page without the map */
   noMapText: string;
   onMove: (lng: number, lat: number) => void;
+  /** Pages placed elsewhere (around the tracks) instead of the grid, they can't be moved */
+  fixedPages?: IGridPage[];
+  /** The running and ski tracks on the map, in their colours */
+  tracks?: IMapExportTrack[];
 }
 
 // Blue, red when there is no map on the page
@@ -78,7 +82,9 @@ const ExtentMap = ({
   coverage,
   pageNotes,
   noMapText,
-  onMove
+  onMove,
+  fixedPages,
+  tracks
 }: IExtentMapProps) => {
   const mapRef = useRef<HTMLDivElement>(null);
   const onMoveRef = useRef(onMove);
@@ -91,6 +97,8 @@ const ExtentMap = ({
   const courseImageLayer = useMemo(() => new ImageLayer({ opacity: 0.9 }), []);
   const tileLayer = useMemo(() => new TileLayer(), []);
   const fitted = useRef(false);
+  const trackSource = useMemo(() => new VectorSource(), []);
+  const movable = !fixedPages;
 
   const map = useMemo(() => {
     const newMap = new Map({
@@ -100,6 +108,7 @@ const ExtentMap = ({
         tileLayer,
         courseImageLayer,
         new VectorLayer({ source: courseSource }),
+        new VectorLayer({ source: trackSource }),
         new VectorLayer({ source: pageSource })
       ],
       view: new View({ center: [mercatorX(lng), mercatorY(lat)], zoom: 14, maxZoom: 19 })
@@ -123,6 +132,7 @@ const ExtentMap = ({
 
   // The pages are dragged, or moved to where the map is clicked
   useEffect(() => {
+    if (!movable) return;
     const translate = new Translate({ features: pageFeatures });
     translate.on('translateend', () => {
       const extent = pageSource.getExtent();
@@ -139,7 +149,7 @@ const ExtentMap = ({
       map.removeInteraction(translate);
       map.un('singleclick', onClick);
     };
-  }, [map, pageFeatures, pageSource]);
+  }, [map, movable, pageFeatures, pageSource]);
 
   // The notes as one text, the array is new every time the parent renders
   const notesKey = pageNotes?.join('\u0001') ?? '';
@@ -147,7 +157,7 @@ const ExtentMap = ({
   // The pages
   useEffect(() => {
     const notes = notesKey.split('\u0001');
-    const pages = gridPages(layout, scale, lng, lat, cols, rows, overlapMm);
+    const pages = fixedPages ?? gridPages(layout, scale, lng, lat, cols, rows, overlapMm);
     pageFeatures.clear();
     pages.forEach(page => {
       const feature = new Feature(
@@ -172,7 +182,7 @@ const ExtentMap = ({
       pageFeatures.push(feature);
     });
     const extent = pageSource.getExtent();
-    if (!extent) return;
+    if (!extent || pages.length === 0) return;
     const view = map.getView();
     // Zoomed to the pages the first time, and when they don't fit in the map any more
     const size = map.getSize();
@@ -183,7 +193,35 @@ const ExtentMap = ({
       view.fit(extent, { padding: [24, 24, 24, 24], maxZoom: 17, duration: fitted.current ? 300 : 0 });
       fitted.current = true;
     }
-  }, [cols, coverage, layout, lat, lng, map, noMapText, overlapMm, notesKey, pageFeatures, pageSource, rows, scale]);
+  }, [
+    cols,
+    coverage,
+    fixedPages,
+    layout,
+    lat,
+    lng,
+    map,
+    noMapText,
+    overlapMm,
+    notesKey,
+    pageFeatures,
+    pageSource,
+    rows,
+    scale
+  ]);
+
+  // The tracks, two lines in the colour of each as on the map of the club
+  useEffect(() => {
+    trackSource.clear();
+    (tracks ?? []).forEach(track => {
+      const line = new Feature(new LineString(track.path.map(([x, y]) => [mercatorX(x), mercatorY(y)])));
+      line.setStyle([
+        new Style({ stroke: new Stroke({ color: track.color, width: 2, offset: -3 }) }),
+        new Style({ stroke: new Stroke({ color: track.color, width: 2, offset: 3 }) })
+      ]);
+      trackSource.addFeature(line);
+    });
+  }, [trackSource, tracks]);
 
   // The course, the controls in purple (XML) or the small image (PNG)
   useEffect(() => {

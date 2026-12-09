@@ -14,6 +14,7 @@ import { SocialModel } from './models/socialModel';
 import { onLoginProvider, startGoogleAutoLogin } from './utils/googleAutoLogin';
 import { restoreLogin } from './utils/loginHelper';
 import { MobxStoreProvider } from './utils/mobxStore';
+import { fetchPaymentAccount } from './utils/paymentAccount';
 
 const LoginForm = lazy(() => import('./components/login/LoginForm'));
 
@@ -208,6 +209,22 @@ const App = observer(() => {
     globalStateModel.fetchHtmlEditorMenu(htmlEditorModule, filesModule, sessionModel, messageApi);
     globalStateModel.fetchMenuOrder(clubModel.settings);
   }, [clubModel.modules, clubModel.settings, clubModel.title, globalStateModel, messageApi, sessionModel]);
+
+  // The account the invoices are paid to, only for somebody logged in (not in the club config, see README)
+  const loggedIn = sessionModel.loggedIn;
+  useEffect(() => {
+    if (!loggedIn) {
+      clubModel.setPaymentAccount();
+      return;
+    }
+    let cancelled = false;
+    fetchPaymentAccount(clubModel, sessionModel, () => cancelled, messageApi, t);
+    return () => {
+      cancelled = true;
+    };
+    // t changes with the language, the account is the same
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clubModel, loggedIn, messageApi, sessionModel]);
 
   const Header = clubModel.titleLogo ? (
     <Link to="/">

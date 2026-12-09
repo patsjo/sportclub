@@ -328,11 +328,7 @@ const okorion: IMobxClubModelProps = {
   invoice: {
     breakMonthDay: '1031',
     daysToDueDate: 30,
-    account: '916-0219',
-    accountType: 'Bankgiro',
-    iban: undefined,
-    bic: 'SWEDSESS',
-    swishNumber: '123-198 58 37',
+    // account, accountType, iban, bic and swishNumber are in php/include/paymentAccount.php on the server
     message: 'Tävlingsavgift, {name}',
     url: 'https://okorion.com/invoices/invoices.php',
     invoiceFee: 3

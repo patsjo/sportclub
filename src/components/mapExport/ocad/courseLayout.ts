@@ -24,7 +24,8 @@ export interface IPrintPart {
   /** Google Mercator (left, bottom, right, top) */
   extent: [number, number, number, number];
   svg: string;
-  description?: { svg: string; rows: number } | null;
+  /** The control description, or the legend of tracks (corner: only in a corner of the map) */
+  description?: { svg: string; rows: number; corner?: boolean } | null;
   /** The start, the controls and the finish in the order of the course, Google Mercator (none in older courses) */
   points?: [number, number][];
 }
@@ -521,7 +522,8 @@ const bestDescriptionPlace = (
   rows: number,
   rowMm: number,
   step = 4,
-  rowsPerColumn?: number
+  rowsPerColumn?: number,
+  corner = false
 ) => {
   const { width: w, height: h } = descriptionSizeMm(rows, rowMm, rowsPerColumn);
   // The map is seen beside a shorter last column, in the corner opposite to the anchor
@@ -573,6 +575,24 @@ const bestDescriptionPlace = (
     if (!best || cost < best.cost)
       best = { place: rowsPerColumn ? { x, y, rowMm, rowsPerColumn } : { x, y, rowMm }, cost };
   };
+  if (corner) {
+    // In a corner of the map, or along its edge right beside what it must not cover there
+    [
+      [0, 0],
+      [freeX, 0],
+      [0, freeY],
+      [freeX, freeY]
+    ].forEach(([x, y]) => {
+      tryPlace(x, y);
+      reserved.forEach(([l, t, r, b]) => {
+        tryPlace(x, t - h);
+        tryPlace(x, b);
+        tryPlace(l - w, y);
+        tryPlace(r, y);
+      });
+    });
+    if (best) return best;
+  }
   // Every step mm, and right beside what it must not cover (as close as possible in a corner), then every mm around
   // the best place
   const xs = [...steps(freeX, step, 100), ...reserved.flatMap(([l, , r]) => [l - w, r])];
@@ -652,7 +672,10 @@ const layoutPart = (
             gridTop + j * stepY,
             layout,
             descriptionRows,
-            rowMm
+            rowMm,
+            4,
+            undefined,
+            !!part.description.corner
           );
           places.push(found.place);
           covered += found.cost;
@@ -732,7 +755,17 @@ const bestPageAround = (
     const rowMm = fittingRowMm(DEFAULT_ROW_MM, rows, layout);
     const tryCentre = (cx: number, cy: number) => {
       const found = part.description
-        ? bestDescriptionPlace(ink, cx - W / 2, cy - H / 2, layout, rows, rowMm, fine ? 4 : 8)
+        ? bestDescriptionPlace(
+            ink,
+            cx - W / 2,
+            cy - H / 2,
+            layout,
+            rows,
+            rowMm,
+            fine ? 4 : 8,
+            undefined,
+            !!part.description.corner
+          )
         : null;
       const cost =
         (found?.cost ?? 0) +
@@ -1001,6 +1034,7 @@ export const autoDescriptionPlace = async (
     part.description.rows,
     fittingRowMm(rowMm, part.description.rows, layout, rowsPerColumn),
     4,
-    rowsPerColumn
+    rowsPerColumn,
+    !!part.description.corner
   ).place;
 };

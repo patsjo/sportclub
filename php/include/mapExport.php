@@ -20,8 +20,8 @@
 //#  - OpenStreetMap where the orienteering map isn't drawn  #
 //#    (the buyer chooses it) when at least 100 m² of it is  #
 //#    seen, then "© OpenStreetMap contributors" on the page #
-//#  - The PDF has layers (OpenStreetMap, the map of the     #
-//#    club, the course) and each page is georeferenced      #
+//#  - Each page of the PDF is georeferenced, no layers      #
+//#  - The map is also seen through the holes in the frame   #
 //#  - The areas of the maps with the year they are drawn    #
 //#    (MAP_AREAS): "© club 2008–2024" on each page, and a   #
 //#    page with < 25 % drawn after the break year has the   #
@@ -36,6 +36,7 @@
 //# 2026-12-02  PatSjo  OpenStreetMap, the years of the maps #
 //# 2026-12-04  PatSjo  Layers, georeferenced pages, at      #
 //#                     least 100 m² of OpenStreetMap        #
+//# 2026-12-08  PatSjo  No layers, the map in frame holes    #
 //############################################################
 
 include_once($_SERVER["DOCUMENT_ROOT"] . "/include/mapExportPdf.php");
@@ -1272,6 +1273,111 @@ function mapExportWhiteClip($iLayout, $iWhite)
   return $clip;
 }
 
+// The holes the admin cut in the frame of the page (frameCuts of the page for the frame of the layout, see
+// mapExportPageSvg): polygons in mm on the page, each turned as a rectangle (re) is, so the map and the holes together
+// are one clip with the nonzero rule (where they overlap it stays inside). Empty when there are none.
+function mapExportFrameHoles($iLayout, $iPage)
+{
+  $frameId = isset($iLayout['frame']) ? $iLayout['frame'] : '';
+  if (!isset($iPage['frameCuts'][$frameId]) || !is_array($iPage['frameCuts'][$frameId]))
+  {
+    return array();
+  }
+  $holes = array();
+  foreach ($iPage['frameCuts'][$frameId] as $polygon)
+  {
+    $points = array();
+    foreach ((array) $polygon as $point)
+    {
+      $point = (array) $point;
+      if (isset($point[0], $point[1]))
+      {
+        $points[] = array(floatval($point[0]), floatval($point[1]));
+      }
+    }
+    $count = count($points);
+    if ($count < 3)
+    {
+      continue;
+    }
+    // Twice the area, positive when turned as x right, y down, as a rectangle (re)
+    $area = 0;
+    for ($i = 0; $i < $count; $i++)
+    {
+      $next = $points[($i + 1) % $count];
+      $area += $points[$i][0] * $next[1] - $next[0] * $points[$i][1];
+    }
+    $holes[] = $area < 0 ? array_reverse($points) : $points;
+  }
+  return $holes;
+}
+
+// Where the map is drawn on the page: the map rectangle and the holes in the frame (in the admin the map is seen
+// through them, so in the PDF too). Returns array(layout, page): with holes the layout has the rectangle around the
+// map and the holes (inside the paper) as its map rectangle, the map rectangle and the holes in 'mapArea' (see
+// mapExportMapClip), and the page (Google Mercator) is as far. Without holes the same layout and page.
+function mapExportMapArea($iLayout, $iPage, $iMetersPerMm)
+{
+  $holes = mapExportFrameHoles($iLayout, $iPage);
+  if (count($holes) == 0)
+  {
+    return array($iLayout, $iPage);
+  }
+  $x0 = $iLayout['mapX'];
+  $y0 = $iLayout['mapY'];
+  $x1 = $x0 + $iLayout['mapWidth'];
+  $y1 = $y0 + $iLayout['mapHeight'];
+  foreach ($holes as $hole)
+  {
+    foreach ($hole as $point)
+    {
+      $x0 = min($x0, $point[0]);
+      $y0 = min($y0, $point[1]);
+      $x1 = max($x1, $point[0]);
+      $y1 = max($y1, $point[1]);
+    }
+  }
+  $x0 = max(0, $x0);
+  $y0 = max(0, $y0);
+  $x1 = min($iLayout['pageWidth'], $x1);
+  $y1 = min($iLayout['pageHeight'], $y1);
+  $layout = $iLayout;
+  $layout['mapArea'] = array('rect' => array($iLayout['mapX'], $iLayout['mapY'], $iLayout['mapWidth'], $iLayout['mapHeight']),
+                             'holes' => $holes);
+  $layout['mapX'] = $x0;
+  $layout['mapY'] = $y0;
+  $layout['mapWidth'] = $x1 - $x0;
+  $layout['mapHeight'] = $y1 - $y0;
+  $page = $iPage;
+  $page['left'] = $iPage['left'] - ($iLayout['mapX'] - $x0) * $iMetersPerMm;
+  $page['top'] = $iPage['top'] + ($iLayout['mapY'] - $y0) * $iMetersPerMm;
+  $page['right'] = $page['left'] + ($x1 - $x0) * $iMetersPerMm;
+  $page['bottom'] = $page['top'] - ($y1 - $y0) * $iMetersPerMm;
+  return array($layout, $page);
+}
+
+// The clip of the map (PDF operators, mm on the page, after q): the map rectangle of the layout, or of a layout of
+// mapExportMapArea the map rectangle and the holes in the frame
+function mapExportMapClip($iLayout)
+{
+  $n = 'mapExportNumber';
+  if (!isset($iLayout['mapArea']))
+  {
+    return sprintf("%s %s %s %s re W n\n", $n($iLayout['mapX']), $n($iLayout['mapY']), $n($iLayout['mapWidth']), $n($iLayout['mapHeight']));
+  }
+  list($x, $y, $width, $height) = $iLayout['mapArea']['rect'];
+  $clip = sprintf("%s %s %s %s re\n", $n($x), $n($y), $n($width), $n($height));
+  foreach ($iLayout['mapArea']['holes'] as $hole)
+  {
+    foreach ($hole as $i => $point)
+    {
+      $clip .= $n($point[0]) . ' ' . $n($point[1]) . ($i == 0 ? " m\n" : " l\n");
+    }
+    $clip .= "h\n";
+  }
+  return $clip . "W n\n";
+}
+
 // What of the vector maps is drawn for the pages of an item (see mapExportDrawVectors): array('rects' => the maps of the
 // pages in Google Mercator (left, bottom, right, top), 'white' => the white areas of the course in Google Mercator
 // (polygons of array(x, y)), 'key' => the same for the same rects and white areas). The same for every page of the item, so
@@ -1385,7 +1491,7 @@ function mapExportDrawVectors($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iVect
   return $over;
 }
 
-// The course PNG laid on the map as images (multiplied, as purple print over the map), in the layer of the course.
+// The course PNG laid on the map as images (multiplied, as purple print over the map).
 // Each piece is on white (white multiplied changes nothing), at its place and in its own resolution.
 function mapExportDrawCourseImages($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iCourseImages)
 {
@@ -1399,7 +1505,6 @@ function mapExportDrawCourseImages($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $
     return;
   }
   $blend = $iPdfPage->extGState(1, 1, 'multiply');
-  $iPdfPage->add($iPdfPage->beginLayer('course'));
   foreach ($sources as $source)
   {
     $image = isset($source['image']) ? $source['image'] : call_user_func($source['load']);
@@ -1423,13 +1528,13 @@ function mapExportDrawCourseImages($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $
                          $source['width'] * $source['pixelSize'] / $iMetersPerMm, $source['height'] * $source['pixelSize'] / $iMetersPerMm);
     $iPdfPage->add("Q\n");
   }
-  $iPdfPage->add($iPdfPage->endLayer('course'));
 }
 
-// Draws the map of the page on the PDF page, clipped to the map. In the high quality the vector maps are drawn where
+// Draws the map of the page on the PDF page, clipped to the map (a layout of mapExportMapArea: also in the holes in
+// the frame). In the high quality the vector maps are drawn where
 // they are, and the PNG tiles only where they aren't (not read at all when the vector maps cover the page). With
-// $iOsm (mapExportOsmState) OpenStreetMap is drawn where neither is. Each is in its own layer (see mapExportPdfLayers):
-// OpenStreetMap, the map of the club, and the course PNG over them (not in the pixels of the map, so it can be hidden).
+// $iOsm (mapExportOsmState) OpenStreetMap is drawn where neither is. The course PNG is drawn over them (not in the
+// pixels of the map).
 // The colours of the vector maps that are printed over the lower purple of the course (IOF: black, and in a forest
 // course the blue and brown line and point symbols, see mapExportSplitOverprint) aren't drawn but returned, to be drawn
 // over the lower purple (mapExportPageSvg, data-pdf-insert="mapOver"): the operators, clipped to the map, '' when there
@@ -1478,13 +1583,11 @@ function mapExportDrawMap($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId,
                           mapExportVectorRasterClip($iLayout, $iPage, $iMetersPerMm, $vectors) . $whiteClip, $skip, $iOsm);
     }
   }
-  $mapClip = sprintf("q %s %s %s %s re W n\n", mapExportNumber($iLayout['mapX']), mapExportNumber($iLayout['mapY']),
-                     mapExportNumber($iLayout['mapWidth']), mapExportNumber($iLayout['mapHeight'])) . $whiteClip;
+  $mapClip = 'q ' . mapExportMapClip($iLayout) . $whiteClip;
   $iPdfPage->add($mapClip);
   $over = '';
   if (!is_null($vectors))
   {
-    $iPdfPage->add($iPdfPage->beginLayer('map'));
     $over = mapExportDrawVectors($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $vectors, $iSprint, $iCull);
     if ($over != '' && !is_null($iCourseImages))
     {
@@ -1492,14 +1595,13 @@ function mapExportDrawMap($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId,
       $iPdfPage->add($over);
       $over = '';
     }
-    $iPdfPage->add($iPdfPage->endLayer('map'));
     unset($vectors);
   }
   mapExportDrawCourseImages($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iCourseImages);
   $iPdfPage->add("Q\n");
   if ($over != '')
   {
-    $over = $mapClip . $iPdfPage->beginLayer('map') . $over . $iPdfPage->endLayer('map') . "Q\n";
+    $over = $mapClip . $over . "Q\n";
   }
   return $over;
 }
@@ -1511,7 +1613,6 @@ function mapExportDrawMap($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId,
 // same pixels as the first row of the next strip that is drawn over it), so no thin line is seen between them.
 // With $iOsm (mapExportOsmState) the map is MAP_EXPORT_OSM_KEY where it isn't drawn, that colour is transparent in the
 // PDF, and the OpenStreetMap tiles over the holes are drawn under it (put in before the strips when they are done).
-// The map is in the layer of the map of the club, OpenStreetMap in its own layer.
 function mapExportDrawRaster($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayerId, $iZoom, $iCourseImages, $iClip, $iSkipTile = null,
                              $iOsm = null)
 {
@@ -1521,8 +1622,7 @@ function mapExportDrawRaster($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayer
   $mmPerPixel = $resolution / $iMetersPerMm;
   // At most about 6 megapixels in memory (24 MB)
   $rowsPerStrip = max(1, intval(floor(floatval(mapExportSetting('cMAP_EXPORT_STRIP_PIXELS', 6000000)) / ($width * 256))));
-  $iPdfPage->add(sprintf("q %s %s %s %s re W n\n", mapExportNumber($iLayout['mapX']), mapExportNumber($iLayout['mapY']),
-                         mapExportNumber($iLayout['mapWidth']), mapExportNumber($iLayout['mapHeight'])));
+  $iPdfPage->add('q ' . mapExportMapClip($iLayout));
   if (!is_null($iClip))
   {
     $iPdfPage->add($iClip);
@@ -1530,9 +1630,8 @@ function mapExportDrawRaster($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayer
   $holes = is_null($iOsm) ? null : (object) array('cells' => array(), 'checked' => array(), 'window' => array($px0, $py0, $px1, $py1));
   $background = is_null($iOsm) ? 0xFFFFFF : MAP_EXPORT_OSM_KEY;
   $colorKey = is_null($iOsm) ? null : MAP_EXPORT_OSM_KEY;
-  // Where OpenStreetMap goes, under the strips (and outside the layer of the map)
+  // Where OpenStreetMap goes, under the strips
   $osmAt = strlen($iPdfPage->content);
-  $iPdfPage->add($iPdfPage->beginLayer('map'));
   $x = $iLayout['mapX'] + ($px0 * $resolution - MAP_EXPORT_HALF_WORLD - $iPage['left']) / $iMetersPerMm;
   $y = $iLayout['mapY'] + ($iPage['top'] - (MAP_EXPORT_HALF_WORLD - $py0 * $resolution)) / $iMetersPerMm;
   $strips = intval(ceil(($py1 - intval(floor($py0 / 256)) * 256) / ($rowsPerStrip * 256)));
@@ -1553,7 +1652,6 @@ function mapExportDrawRaster($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayer
     }
     $name = $iPdfPage->endStripImage($colorKey);
     $iPdfPage->drawImage($name, $x, $y, $width * $mmPerPixel, ($py1 - $py0) * $mmPerPixel);
-    $iPdfPage->add($iPdfPage->endLayer('map'));
     mapExportDrawOsmUnder($iPdfPage, $osmAt, $iLayout, $iPage, $iMetersPerMm, $iZoom, $holes, $iOsm, $px0, $py0, $px1, $py1);
     $iPdfPage->add("Q\n");
     return;
@@ -1587,13 +1685,12 @@ function mapExportDrawRaster($iPdfPage, $iLayout, $iPage, $iMetersPerMm, $iLayer
     }
     $stripY0 = $stripY1;
   }
-  $iPdfPage->add($iPdfPage->endLayer('map'));
   mapExportDrawOsmUnder($iPdfPage, $osmAt, $iLayout, $iPage, $iMetersPerMm, $iZoom, $holes, $iOsm, $px0, $py0, $px1, $py1);
   $iPdfPage->add("Q\n");
 }
 
 // OpenStreetMap over the holes of the map as one image (at its own zoom level, much smaller than at the zoom level of
-// the map), put in at $iAt of the content of the page: under the map, inside its clip, in its own layer. Nothing when
+// the map), put in at $iAt of the content of the page: under the map, inside its clip. Nothing when
 // less than MAP_EXPORT_OSM_MIN_AREA of it would be seen (the holes are white then).
 function mapExportDrawOsmUnder($iPdfPage, $iAt, $iLayout, $iPage, $iMetersPerMm, $iZoom, $iHoles, $iOsm, $iPx0, $iPy0, $iPx1, $iPy1)
 {
@@ -1612,7 +1709,7 @@ function mapExportDrawOsmUnder($iPdfPage, $iAt, $iLayout, $iPage, $iMetersPerMm,
                                          $iLayout['mapY'] + ($iPage['top'] - $mosaic['top']) / $iMetersPerMm,
                                          imagesx($mosaic['image']) / 256 * $size, imagesy($mosaic['image']) / 256 * $size);
   mapExportImageDestroy($mosaic['image']);
-  $iPdfPage->insert($iAt, $iPdfPage->beginLayer('osm') . $operators . $iPdfPage->endLayer('osm'));
+  $iPdfPage->insert($iAt, $operators);
 }
 
 // The map of the page as a small JPEG (data url) for the preview, with its rectangle in mm on the page. With $iOsm
@@ -1843,13 +1940,12 @@ function mapExportCourseSvg($iLayout, $iPage, $iMetersPerMm, $iCourse, $iCircleM
     $texts .= sprintf('<text x="%s" y="%s" font-family="Helvetica, Arial, sans-serif" font-size="%s" text-anchor="middle" stroke="none">%s</text>',
                       $n($tx), $n($ty), $n($symbols['number']), mapExportXml($text));
   }
-  // In the layer of the course in the PDF: the lower purple (covering, see mapExportCourseLayers) and the numbers on
-  // top of everything
-  $layers = array('lower' => sprintf('<g data-pdf-layer="course" clip-path="url(#mapClip)"><g fill="%1$s" stroke="%1$s">%2$s</g></g>',
+  // The lower purple (covering, see mapExportCourseLayers) and the numbers on top of everything
+  $layers = array('lower' => sprintf('<g clip-path="url(#mapClip)"><g fill="%1$s" stroke="%1$s">%2$s</g></g>',
                                      MAP_EXPORT_COURSE_COLOR, $svg));
   if ($texts != '')
   {
-    $layers['number'] = sprintf('<g data-pdf-layer="course" clip-path="url(#numberClip)"><g fill="%1$s">%2$s</g></g>', MAP_EXPORT_COURSE_COLOR,
+    $layers['number'] = sprintf('<g clip-path="url(#numberClip)"><g fill="%1$s">%2$s</g></g>', MAP_EXPORT_COURSE_COLOR,
                                 $texts);
   }
   return $layers;
@@ -1882,14 +1978,15 @@ function mapExportFittingRowMm($iRowMm, $iRows, $iLayout, $iRowsPerColumn)
 }
 
 // The control description in black and white, in its columns (each with a thick frame) on a white background with the
-// white edge, in boxes from the upper left corner of the first box, as descriptionColumnsSvg in courseLayout.ts
-function mapExportDescriptionSvg($iDescription, $iRowMm, $iRowsPerColumn, $iAnchor = 'tl')
+// white edge, in boxes from the upper left corner of the first box, as descriptionColumnsSvg in courseLayout.ts. The
+// legend of the tracks in its colours ($iColor).
+function mapExportDescriptionSvg($iDescription, $iRowMm, $iRowsPerColumn, $iAnchor = 'tl', $iColor = false)
 {
   $n = 'mapExportSvgNumber';
   $rows = intval($iDescription['rows']);
   list($per, $count) = mapExportDescriptionColumns($rows, $iRowsPerColumn);
   $pad = MAP_EXPORT_DESCRIPTION_PAD_MM / $iRowMm;
-  $svg = mapExportBlackAndWhite($iDescription['svg']);
+  $svg = $iColor ? $iDescription['svg'] : mapExportBlackAndWhite($iDescription['svg']);
   // The white, all of it or the full columns and a shorter last column (the map is seen beside it), as descriptionRectsMm
   $background = '';
   foreach (mapExportDescriptionRects($rows, $iRowMm, $iRowsPerColumn, $iAnchor) as $rect)
@@ -2002,7 +2099,6 @@ function mapExportClamp($iValue, $iMin, $iMax)
 // admin did in this frame, inside the paper. As descriptionInFrame in courseLayout.ts.
 function mapExportCourseOverlaySvg($iLayout, $iPage, $iCourse)
 {
-  $n = 'mapExportPreciseNumber';
   $svg = '';
   $index = isset($iPage['part']) ? $iPage['part'] : 0;
   $part = !is_null($iCourse['svg']) && isset($iCourse['svg']['parts'][$index]) ? $iCourse['svg']['parts'][$index] : null;
@@ -2013,42 +2109,50 @@ function mapExportCourseOverlaySvg($iLayout, $iPage, $iCourse)
     $part['description'] = mapExportRelayDescription($iCourse['svg']['relay'], $relay['parts'], $index, $relay['team'], $relay['leg'],
                                                      $relay['code']);
   }
-  $mapX = $iLayout['mapX'];
-  $mapY = $iLayout['mapY'];
   $place = isset($iPage['description']) && is_array($iPage['description']) ? $iPage['description'] : null;
   if (!is_null($part) && !is_null($place) && isset($part['description']['svg'], $part['description']['rows']))
   {
-    $rows = intval($part['description']['rows']);
-    $rowsPerColumn = isset($place['rowsPerColumn']) ? intval($place['rowsPerColumn']) : null;
-    $rowMm = mapExportFittingRowMm(floatval($place['rowMm']), $rows, $iLayout, $rowsPerColumn);
-    list($per, $count) = mapExportDescriptionColumns($rows, $rowsPerColumn);
-    $columnsWidth = $count * MAP_EXPORT_DESCRIPTION_COLUMNS;
-    $width = $columnsWidth * $rowMm + 2 * MAP_EXPORT_DESCRIPTION_PAD_MM;
-    $height = $per * $rowMm + 2 * MAP_EXPORT_DESCRIPTION_PAD_MM;
-    // Smaller in a smaller map: the anchor stays (as descriptionInFrame)
-    $fullWidth = $columnsWidth * floatval($place['rowMm']) + 2 * MAP_EXPORT_DESCRIPTION_PAD_MM;
-    $fullHeight = $per * floatval($place['rowMm']) + 2 * MAP_EXPORT_DESCRIPTION_PAD_MM;
-    $anchor = mapExportDescriptionAnchor(floatval($place['x']), floatval($place['y']), $fullWidth, $fullHeight, $iLayout);
-    $x = floatval($place['x']) + ($anchor[1] == 'r' ? $fullWidth - $width : 0);
-    $y = floatval($place['y']) + ($anchor[0] == 'b' ? $fullHeight - $height : 0);
-    $x = max(0, min($x, $iLayout['mapWidth'] - $width));
-    $y = max(0, min($y, $iLayout['mapHeight'] - $height));
-    $shift = mapExportFrameShift($place, $iLayout);
-    if (!is_null($shift))
-    {
-      $x = max(-$mapX, min($x + $shift['dx'], $iLayout['pageWidth'] - $mapX - $width));
-      $y = max(-$mapY, min($y + $shift['dy'], $iLayout['pageHeight'] - $mapY - $height));
-    }
-    $svg .= sprintf('<g data-pdf-layer="course"><g transform="translate(%s %s) scale(%s)">%s</g></g>',
-                    $n($mapX + $x + MAP_EXPORT_DESCRIPTION_PAD_MM), $n($mapY + $y + MAP_EXPORT_DESCRIPTION_PAD_MM), $n($rowMm),
-                    mapExportDescriptionSvg($part['description'], $rowMm, $rowsPerColumn,
-                                            mapExportDescriptionAnchor($x, $y, $width, $height, $iLayout, $anchor)));
+    $svg .= mapExportPlacedDescriptionSvg($iLayout, $place, $part['description']);
   }
   return $svg;
 }
 
+// The control description (or the legend of the tracks, $iColor) at its place on the page (x, y, rowMm, rowsPerColumn
+// and frames: mm from the upper left corner of the map), as descriptionInFrame in courseLayout.ts
+function mapExportPlacedDescriptionSvg($iLayout, $iPlace, $iDescription, $iColor = false)
+{
+  $n = 'mapExportPreciseNumber';
+  $mapX = $iLayout['mapX'];
+  $mapY = $iLayout['mapY'];
+  $rows = intval($iDescription['rows']);
+  $rowsPerColumn = isset($iPlace['rowsPerColumn']) ? intval($iPlace['rowsPerColumn']) : null;
+  $rowMm = mapExportFittingRowMm(floatval($iPlace['rowMm']), $rows, $iLayout, $rowsPerColumn);
+  list($per, $count) = mapExportDescriptionColumns($rows, $rowsPerColumn);
+  $columnsWidth = $count * MAP_EXPORT_DESCRIPTION_COLUMNS;
+  $width = $columnsWidth * $rowMm + 2 * MAP_EXPORT_DESCRIPTION_PAD_MM;
+  $height = $per * $rowMm + 2 * MAP_EXPORT_DESCRIPTION_PAD_MM;
+  // Smaller in a smaller map: the anchor stays (as descriptionInFrame)
+  $fullWidth = $columnsWidth * floatval($iPlace['rowMm']) + 2 * MAP_EXPORT_DESCRIPTION_PAD_MM;
+  $fullHeight = $per * floatval($iPlace['rowMm']) + 2 * MAP_EXPORT_DESCRIPTION_PAD_MM;
+  $anchor = mapExportDescriptionAnchor(floatval($iPlace['x']), floatval($iPlace['y']), $fullWidth, $fullHeight, $iLayout);
+  $x = floatval($iPlace['x']) + ($anchor[1] == 'r' ? $fullWidth - $width : 0);
+  $y = floatval($iPlace['y']) + ($anchor[0] == 'b' ? $fullHeight - $height : 0);
+  $x = max(0, min($x, $iLayout['mapWidth'] - $width));
+  $y = max(0, min($y, $iLayout['mapHeight'] - $height));
+  $shift = mapExportFrameShift($iPlace, $iLayout);
+  if (!is_null($shift))
+  {
+    $x = max(-$mapX, min($x + $shift['dx'], $iLayout['pageWidth'] - $mapX - $width));
+    $y = max(-$mapY, min($y + $shift['dy'], $iLayout['pageHeight'] - $mapY - $height));
+  }
+  return sprintf('<g transform="translate(%s %s) scale(%s)">%s</g>',
+                 $n($mapX + $x + MAP_EXPORT_DESCRIPTION_PAD_MM), $n($mapY + $y + MAP_EXPORT_DESCRIPTION_PAD_MM), $n($rowMm),
+                 mapExportDescriptionSvg($iDescription, $rowMm, $rowsPerColumn,
+                                         mapExportDescriptionAnchor($x, $y, $width, $height, $iLayout, $anchor), $iColor));
+}
+
 // The white areas of an OCAD course (IMapCourse.whiteAreas, on all its pages in all scales): over the map and under
-// the course, clipped to the map, in no layer (always seen). The corners in Google Mercator, moved in the frame (as
+// the course, clipped to the map. The corners in Google Mercator, moved in the frame (as
 // whiteAreaInFrame, Mercator meters).
 function mapExportCourseWhiteSvg($iLayout, $iPage, $iMetersPerMm, $iCourse)
 {
@@ -2149,7 +2253,7 @@ function mapExportValidWhiteAreas($iAreas)
 }
 
 // The advertisements on a page of an OCAD course (ICoursePrintPage.ads), over the map and the course and under the
-// frame, in a layer of their own (Reklam): each advertisement (as adInFrame) on white that follows the outside of its
+// frame: each advertisement (as adInFrame) on white that follows the outside of its
 // logo (its outline, the whole picture without one) with a white edge (MAP_EXPORT_AD_BORDER_MM, mapExportAdShapeMm),
 // the picture clipped to it (the white around the logo in a PNG or JPEG is not drawn over the map).
 function mapExportCourseAdsSvg($iLayout, $iPage)
@@ -2201,7 +2305,7 @@ function mapExportCourseAdsSvg($iLayout, $iPage)
                          ? sprintf('<svg %s viewBox="%s">%s</svg>', $box, $picture['viewBox'], $picture['svg'])
                          : sprintf('<image %s href="%s"/>', $box, $picture['dataUrl']));
   }
-  return $adsSvg != '' ? '<g data-pdf-layer="ads">' . $adsSvg . '</g>' : '';
+  return $adsSvg;
 }
 
 // The path of a polygon (corners in mm), moved dx, dy
@@ -2498,7 +2602,7 @@ function mapExportAdPictures($iAdIds)
 
 // The part of an OCAD course on the page in the order of the IOF (see mapExportCourseSvgPart): array(role => SVG) with
 // the roles 'white' (the white for the course overprint), 'lower' (the lower purple and the other colours), 'upper' (the
-// upper purple) and 'number' (the control numbers), each in the layer of the course in the PDF and clipped to the map
+// upper purple) and 'number' (the control numbers), each clipped to the map
 // (the numbers to the map and MAP_EXPORT_NUMBER_MARGIN_MM around it, numberClip). The lower purple covers the map (not
 // multiplied, it looked too transparent): the black, blue and brown of the vector maps are drawn over it where IOF says
 // so (mapExportDrawMap), where the map is PNG tiles (and in the preview) they are under it. A course saved before the
@@ -2551,7 +2655,7 @@ function mapExportCourseLayers($iLayout, $iPage, $iMetersPerMm, $iCourse)
   {
     if ($content != '')
     {
-      $layers[$role] = sprintf('<g data-pdf-layer="course" clip-path="url(#%s)"><g transform="%s">%s%s</g></g>',
+      $layers[$role] = sprintf('<g clip-path="url(#%s)"><g transform="%s">%s%s</g></g>',
                                $role == 'number' ? 'numberClip' : 'mapClip', $transform, $defs, $content);
       // The clip paths of the hatches once
       $defs = '';
@@ -2565,8 +2669,8 @@ function mapExportCourseLayers($iLayout, $iPage, $iMetersPerMm, $iCourse)
 define('MAP_EXPORT_NUMBER_MARGIN_MM', 5);
 
 // The part of an OCAD course on the page (the part of the page, see mapExportItemPages): its SVG is in Google Mercator
-// meters from the origin of the course with the y axis down, moved and scaled to mm on the page, in the layer of the
-// course in the PDF and clipped to the map. The colours are as in OCAD, the purple multiplied on the map.
+// meters from the origin of the course with the y axis down, moved and scaled to mm on the page, and clipped to the
+// map. The colours are as in OCAD, the purple multiplied on the map.
 function mapExportCourseSvgPart($iLayout, $iPage, $iMetersPerMm, $iCourse)
 {
   $index = isset($iPage['part']) ? $iPage['part'] : 0;
@@ -2584,7 +2688,7 @@ function mapExportCourseSvgPart($iLayout, $iPage, $iMetersPerMm, $iCourse)
     $partSvg = mapExportRelaySvg($partSvg, $keep, $numbers);
   }
   list($originX, $originY) = array_map('floatval', $iCourse['svg']['origin']);
-  $svg = sprintf('<g data-pdf-layer="course" clip-path="url(#mapClip)"><g transform="translate(%s %s) scale(%s)">%s</g></g>',
+  $svg = sprintf('<g clip-path="url(#mapClip)"><g transform="translate(%s %s) scale(%s)">%s</g></g>',
                  mapExportPreciseNumber($iLayout['mapX'] + ($originX - $iPage['left']) / $iMetersPerMm),
                  mapExportPreciseNumber($iLayout['mapY'] + ($iPage['top'] - $originY) / $iMetersPerMm),
                  mapExportPreciseNumber(1 / $iMetersPerMm), $partSvg);
@@ -3792,6 +3896,20 @@ function mapExportFrameInfo($iOrder, $iPackage, $iCourse, $iPage, $iPreview)
   {
     $subtitle[] = $iPackage['title'];
   }
+  elseif (isset($p['trackIds']))
+  {
+    // The map with tracks: the track of the page (one track per page) with its centre, else the track centres
+    $pageTracks = mapExportItemTracks($p, $iPage);
+    if (count($pageTracks) == 1 && count($p['trackIds']) > 1)
+    {
+      $subtitle[] = $pageTracks[0]['name'];
+    }
+    $centers = mapExportTrackCenters($pageTracks);
+    if ($centers != '')
+    {
+      $subtitle[] = $centers;
+    }
+  }
   if ($iPreview)
   {
     $license = array('FÖRHANDSVISNING (' . mapExportCopies($iOrder['copies']) . ')', mapExportQualityName($p['quality']) . ' · ' . $p['paper'],
@@ -3898,12 +4016,20 @@ function mapExportPageSvg($iLayout, $iPage, $iMetersPerMm, $iOrder, $iPackage, $
   $sprint = isset($iOrder['parameters']['scale']) && mapExportIsSprint($iOrder['parameters']['scale']);
   $margin = MAP_EXPORT_NUMBER_MARGIN_MM;
   $svg = sprintf('<svg xmlns="http://www.w3.org/2000/svg" width="%1$smm" height="%2$smm" viewBox="0 0 %1$s %2$s">', $w, $h);
-  $svg .= sprintf('<defs><clipPath id="mapClip"><rect x="%s" y="%s" width="%s" height="%s"/></clipPath>' .
-                  '<clipPath id="numberClip"><rect x="%s" y="%s" width="%s" height="%s"/></clipPath></defs>',
-                  mapExportSvgNumber($iLayout['mapX']), mapExportSvgNumber($iLayout['mapY']), mapExportSvgNumber($iLayout['mapWidth']),
-                  mapExportSvgNumber($iLayout['mapHeight']), mapExportSvgNumber($iLayout['mapX'] - $margin),
-                  mapExportSvgNumber($iLayout['mapY'] - $margin), mapExportSvgNumber($iLayout['mapWidth'] + 2 * $margin),
-                  mapExportSvgNumber($iLayout['mapHeight'] + 2 * $margin));
+  // The map and the course are also seen through the holes in the frame (turned as the rectangle, nonzero: one area)
+  $holePaths = '';
+  foreach (mapExportFrameHoles($iLayout, $iPage) as $hole)
+  {
+    $holePaths .= mapExportPolygonPath($hole, 0, 0);
+  }
+  $rectPath = function ($iX, $iY, $iWidth, $iHeight) {
+    $n = 'mapExportSvgNumber';
+    return sprintf('M%s %sH%sV%sH%sZ', $n($iX), $n($iY), $n($iX + $iWidth), $n($iY + $iHeight), $n($iX));
+  };
+  $svg .= sprintf('<defs><clipPath id="mapClip"><path d="%s%s"/></clipPath><clipPath id="numberClip"><path d="%s%s"/></clipPath></defs>',
+                  $rectPath($iLayout['mapX'], $iLayout['mapY'], $iLayout['mapWidth'], $iLayout['mapHeight']), $holePaths,
+                  $rectPath($iLayout['mapX'] - $margin, $iLayout['mapY'] - $margin, $iLayout['mapWidth'] + 2 * $margin,
+                            $iLayout['mapHeight'] + 2 * $margin), $holePaths);
   if (!is_null($iMapImage))
   {
     $svg .= sprintf('<rect width="%s" height="%s" fill="#ffffff"/>', $w, $h);
@@ -3938,6 +4064,9 @@ function mapExportPageSvg($iLayout, $iPage, $iMetersPerMm, $iOrder, $iPackage, $
   {
     $svg .= ($sprint ? '' : $layer('white')) . $layer('lower') . $mapOver . ($sprint ? $layer('white') : '') . $layer('upper');
   }
+  // The running and ski tracks over the map, the legend of the ones seen on the page over the frame
+  $seenTracks = array();
+  $svg .= mapExportTracksSvg($iLayout, $iPage, $iMetersPerMm, mapExportItemTracks($iOrder['parameters'], $iPage), $seenTracks);
   if (!is_null($iCourse) && $iCourse['sourceType'] == 'SVG')
   {
     // Over the map, under the frame (and under EJ BETALD)
@@ -3965,10 +4094,810 @@ function mapExportPageSvg($iLayout, $iPage, $iMetersPerMm, $iOrder, $iPackage, $
   {
     $svg .= mapExportCourseOverlaySvg($iLayout, $iPage, $iCourse);
   }
+  if (count($seenTracks) > 0 && isset($iPage['description']) && is_array($iPage['description']))
+  {
+    $svg .= mapExportPlacedDescriptionSvg($iLayout, $iPage['description'], mapExportTrackLegend($seenTracks), true);
+  }
   // The control numbers on top of everything
   $svg .= $layer('number');
   $svg .= mapExportAttributionSvg($iLayout, mapExportAttribution($iOrder, $iPage['index'], $iOsmUsed));
   return $svg . '</svg>';
+}
+
+// ##########################################################
+// # Running and ski tracks                                   #
+// ##########################################################
+
+// The tracks of the club (MAP_TRACKS, saved in map/tracks) can be bought on the map without a course, at the price of
+// the map (per page and paper). The buyer chooses the tracks, the web places the pages around them as the pages of a
+// course (courseLayout.ts, a part for each track centre) with the legend in a corner of each page (where the control
+// description of a course is). A track is drawn as on the map of the web: two lines in its colour, its symbol along
+// it, the kilometres and the finish flag. The legend has the tracks seen on the page.
+
+// The colour of a track without a colour in its symbol, as getFillColorFromSvg
+define('MAP_EXPORT_TRACK_COLOR', '#aa00aa');
+// Each of the two lines of a track (mm), and from the middle of the track to the middle of each line
+define('MAP_EXPORT_TRACK_LINE_MM', 0.45);
+define('MAP_EXPORT_TRACK_OFFSET_MM', 0.75);
+// The symbol of a track (mm), this far apart along it
+define('MAP_EXPORT_TRACK_SYMBOL_MM', 3.5);
+define('MAP_EXPORT_TRACK_SYMBOL_STEP_MM', 50);
+// The text of the kilometres (mm) and the line across the track at each kilometre
+define('MAP_EXPORT_TRACK_KM_TEXT_MM', 2.2);
+define('MAP_EXPORT_TRACK_KM_MARK_MM', 3);
+// The finish flag (mm high)
+define('MAP_EXPORT_TRACK_FINISH_MM', 5);
+// At most this many tracks on a map
+define('MAP_EXPORT_TRACK_MAX', 30);
+
+// Is there the table MAP_TRACKS (a club without the tracks of the map has not)
+function mapExportHasTracksTable()
+{
+  static $has = null;
+  if (is_null($has))
+  {
+    $result = \db\mysql_query("SHOW TABLES LIKE 'MAP_TRACKS'");
+    $has = $result !== false && \db\mysql_num_rows($result) > 0;
+  }
+  return $has;
+}
+
+// The colour of a track: the first fill of its symbol (#rrggbb), as getFillColorFromSvg in EditableMapTracksLayer.tsx
+function mapExportTrackColor($iSymbolSvg)
+{
+  if (is_string($iSymbolSvg) && preg_match('/fill=["\']#([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?["\']/', $iSymbolSvg, $match))
+  {
+    return '#' . strtolower($match[1]);
+  }
+  if (is_string($iSymbolSvg) && preg_match('/fill=["\']#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])["\']/', $iSymbolSvg, $match))
+  {
+    return strtolower('#' . $match[1] . $match[1] . $match[2] . $match[2] . $match[3] . $match[3]);
+  }
+  return MAP_EXPORT_TRACK_COLOR;
+}
+
+// The distance on the ground (m) between two points (lng, lat), on the sphere of OpenLayers (getLength)
+function mapExportGroundDistance($iLng1, $iLat1, $iLng2, $iLat2)
+{
+  $radius = 6371008.8;
+  $lat1 = deg2rad($iLat1);
+  $lat2 = deg2rad($iLat2);
+  $a = pow(sin(($lat2 - $lat1) / 2), 2) + cos($lat1) * cos($lat2) * pow(sin(deg2rad($iLng2 - $iLng1) / 2), 2);
+  return 2 * $radius * atan2(sqrt($a), sqrt(max(0, 1 - $a)));
+}
+
+// All tracks in their order (ORDER_BY): trackId, name, trackCenter, color, symbol (mapExportValidAdSvg, null when the
+// symbol can't be drawn), symbolSvg (as saved, when it can be drawn), path (lng, lat), points (mercator), lengths (m on
+// the ground from the start to each point) and length. Read once per request.
+function mapExportLoadTracks()
+{
+  static $tracks = null;
+  if (!is_null($tracks))
+  {
+    return $tracks;
+  }
+  $tracks = array();
+  if (!mapExportHasTracksTable())
+  {
+    return $tracks;
+  }
+  $result = sqlQueryOrError("SELECT TRACK_ID, TRACK_NAME, TRACK_CENTER, ST_AsText(LINE) AS LINE_WKT, SYMBOL_SVG FROM MAP_TRACKS " .
+                            "ORDER BY ORDER_BY ASC");
+  while ($row = \db\mysql_fetch_assoc($result))
+  {
+    // LINESTRING(lng lat,lng lat,...) as jsonMapTracksQuery.php reads it
+    $path = array();
+    $points = array();
+    $lengths = array();
+    $length = 0;
+    if (is_string($row['LINE_WKT']) && preg_match('/\(([^()]*)\)/', $row['LINE_WKT'], $match))
+    {
+      foreach (explode(',', $match[1]) as $pair)
+      {
+        $parts = preg_split('/\s+/', trim($pair));
+        if (count($parts) < 2 || !is_numeric($parts[0]) || !is_numeric($parts[1]) || abs(floatval($parts[1])) > 85)
+        {
+          continue;
+        }
+        $lng = floatval($parts[0]);
+        $lat = floatval($parts[1]);
+        if (count($path) > 0)
+        {
+          $length += mapExportGroundDistance($path[count($path) - 1][0], $path[count($path) - 1][1], $lng, $lat);
+        }
+        $path[] = array($lng, $lat);
+        $points[] = array(mapExportMercatorX($lng), mapExportMercatorY($lat));
+        $lengths[] = $length;
+      }
+    }
+    if (count($points) < 2)
+    {
+      continue;
+    }
+    $symbol = is_null($row['SYMBOL_SVG']) ? null : mapExportValidAdSvg($row['SYMBOL_SVG']);
+    $tracks[] = array('trackId' => strval($row['TRACK_ID']), 'name' => is_null($row['TRACK_NAME']) ? '' : $row['TRACK_NAME'],
+                      'trackCenter' => is_null($row['TRACK_CENTER']) ? '' : $row['TRACK_CENTER'],
+                      'color' => mapExportTrackColor($row['SYMBOL_SVG']), 'symbol' => $symbol,
+                      'symbolSvg' => is_null($symbol) ? null : $row['SYMBOL_SVG'], 'path' => $path, 'points' => $points,
+                      'lengths' => $lengths, 'length' => $length);
+  }
+  \db\mysql_free_result($result);
+  return $tracks;
+}
+
+// The tracks for the web (CONFIG): the line with 6 decimals (about 0.1 m)
+function mapExportPublicTracks()
+{
+  return array_map(function ($iTrack) {
+    return array('trackId' => $iTrack['trackId'], 'name' => $iTrack['name'], 'trackCenter' => $iTrack['trackCenter'],
+                 'color' => $iTrack['color'], 'symbolSvg' => $iTrack['symbolSvg'], 'length' => round($iTrack['length']),
+                 'path' => array_map(function ($iPoint) {
+                   return array(round($iPoint[0], 6), round($iPoint[1], 6));
+                 }, $iTrack['path']));
+  }, mapExportLoadTracks());
+}
+
+// The chosen tracks (ids) in their order, an error text when something is wrong
+function mapExportValidTracks($iTrackIds)
+{
+  if (!is_array($iTrackIds) || count($iTrackIds) == 0)
+  {
+    return 'Välj minst ett spår.';
+  }
+  $ids = array();
+  foreach ($iTrackIds as $id)
+  {
+    if (!is_string($id) && !is_int($id))
+    {
+      return 'Välj minst ett spår.';
+    }
+    $ids[strval($id)] = true;
+  }
+  if (count($ids) > MAP_EXPORT_TRACK_MAX)
+  {
+    return 'Högst ' . MAP_EXPORT_TRACK_MAX . ' spår på en karta.';
+  }
+  $tracks = array_values(array_filter(mapExportLoadTracks(), function ($iTrack) use ($ids) {
+    return isset($ids[$iTrack['trackId']]);
+  }));
+  if (count($tracks) != count($ids))
+  {
+    return count($ids) == 1 ? 'Spåret finns inte längre.' : 'Något av spåren finns inte längre.';
+  }
+  return $tracks;
+}
+
+// The pages the web placed around the tracks (part, orientation, x, y in mercator, legend: x, y, rowMm in mm from the
+// upper left corner of the map, trackIds: the tracks of the page, all chosen tracks when it is missing), as the pages of
+// a course layout (coursePages of mapExportItemPages). A part is the tracks on the same pages: all tracks together,
+// each track centre, or each track (one track per page). Each part has at most the pages of the map, there are at most
+// as many parts as tracks. An error text when something is wrong.
+function mapExportValidTrackPages($iPages, $iTrackIds)
+{
+  global $cMAP_EXPORT_ORIENTATIONS;
+  list($maxCols, $maxRows) = mapExportMaxGrid();
+  $max = $maxCols * $maxRows;
+  if (!is_array($iPages) || count($iPages) == 0)
+  {
+    return 'Sidorna runt spåren saknas.';
+  }
+  if (count($iPages) > $max * max(1, count($iTrackIds)))
+  {
+    return 'Spåren behöver för många sidor. Välj färre spår, en mindre skala eller ett större papper.';
+  }
+  $partPages = array();
+  $extent = mapExportSetting('cMAP_EXPORT_EXTENT', null);
+  $number = function ($iValue, $iMax) {
+    return is_numeric($iValue) && is_finite(floatval($iValue)) && abs(floatval($iValue)) <= $iMax;
+  };
+  $pages = array();
+  foreach ($iPages as $page)
+  {
+    if (!is_array($page) || !isset($page['x'], $page['y'], $page['orientation']) || !$number($page['x'], MAP_EXPORT_HALF_WORLD) ||
+        !$number($page['y'], MAP_EXPORT_HALF_WORLD) || !in_array($page['orientation'], $cMAP_EXPORT_ORIENTATIONS, true))
+    {
+      return 'Sidorna runt spåren är fel.';
+    }
+    $lng = mapExportLng(floatval($page['x']));
+    $lat = mapExportLat(floatval($page['y']));
+    if (abs($lat) > 80 || (is_array($extent) && count($extent) == 4 &&
+                           ($lng < $extent[0] || $lat < $extent[1] || $lng > $extent[2] || $lat > $extent[3])))
+    {
+      return 'Mitten av en sida är utanför kartan.';
+    }
+    $legend = null;
+    if (isset($page['legend']) && is_array($page['legend']))
+    {
+      $place = $page['legend'];
+      if (!isset($place['x'], $place['y'], $place['rowMm']) || !$number($place['x'], 1000) || !$number($place['y'], 1000) ||
+          !$number($place['rowMm'], 100))
+      {
+        return 'Teckenförklaringen är fel placerad.';
+      }
+      $legend = array('x' => floatval($place['x']), 'y' => floatval($place['y']),
+                      'rowMm' => max(1.5, min(12, floatval($place['rowMm']))));
+    }
+    // The tracks of the page, some of the chosen ones
+    $pageTrackIds = $iTrackIds;
+    if (isset($page['trackIds']))
+    {
+      if (!is_array($page['trackIds']) || count($page['trackIds']) == 0)
+      {
+        return 'Spåren på en sida är fel.';
+      }
+      $pageTrackIds = array();
+      foreach ($page['trackIds'] as $id)
+      {
+        if ((!is_string($id) && !is_int($id)) || !in_array(strval($id), $iTrackIds, true))
+        {
+          return 'Spåren på en sida är fel.';
+        }
+        $pageTrackIds[] = strval($id);
+      }
+      $pageTrackIds = array_values(array_unique($pageTrackIds));
+    }
+    $part = isset($page['part']) && is_numeric($page['part']) ? max(0, intval($page['part'])) : 0;
+    if ($part >= max(1, count($iTrackIds)))
+    {
+      return 'Sidorna runt spåren är fel.';
+    }
+    $partPages[$part] = (isset($partPages[$part]) ? $partPages[$part] : 0) + 1;
+    if ($partPages[$part] > $max)
+    {
+      return 'Spåren behöver fler än ' . $max . ' sidor. Välj färre spår, en mindre skala eller ett större papper.';
+    }
+    $pages[] = array('part' => $part, 'orientation' => $page['orientation'], 'lng' => $lng, 'lat' => $lat, 'description' => $legend,
+                     'ads' => array(), 'frameCuts' => array(), 'trackIds' => $pageTrackIds);
+  }
+  return $pages;
+}
+
+// The chosen tracks of an item (its parameters), or of a page of it (its trackIds), in their order. The ones that are
+// removed since are left out.
+function mapExportItemTracks($iParameters, $iPage = null)
+{
+  if (!isset($iParameters['trackIds']) || !is_array($iParameters['trackIds']) || count($iParameters['trackIds']) == 0)
+  {
+    return array();
+  }
+  $ids = array_flip(array_map('strval', !is_null($iPage) && isset($iPage['trackIds']) && is_array($iPage['trackIds'])
+                                          ? $iPage['trackIds'] : $iParameters['trackIds']));
+  return array_values(array_filter(mapExportLoadTracks(), function ($iTrack) use ($ids) {
+    return isset($ids[$iTrack['trackId']]);
+  }));
+}
+
+// The track centres of the tracks, each once, as one text
+function mapExportTrackCenters($iTracks)
+{
+  $centers = array();
+  foreach ($iTracks as $track)
+  {
+    if ($track['trackCenter'] != '' && !in_array($track['trackCenter'], $centers, true))
+    {
+      $centers[] = $track['trackCenter'];
+    }
+  }
+  return implode(', ', $centers);
+}
+
+// The points of a line (mm) closer than $iMin to the one before left out (the last point is kept), with what each
+// point is of the length on the ground
+function mapExportThinLine($iPoints, $iLengths, $iMin)
+{
+  $points = array($iPoints[0]);
+  $lengths = array($iLengths[0]);
+  $last = count($iPoints) - 1;
+  for ($i = 1; $i <= $last; $i++)
+  {
+    $previous = $points[count($points) - 1];
+    if (hypot($iPoints[$i][0] - $previous[0], $iPoints[$i][1] - $previous[1]) < $iMin)
+    {
+      if ($i < $last)
+      {
+        continue;
+      }
+      // The last point instead of the one just before it
+      if (count($points) > 1)
+      {
+        array_pop($points);
+        array_pop($lengths);
+      }
+    }
+    $points[] = $iPoints[$i];
+    $lengths[] = $iLengths[$i];
+  }
+  return array($points, $lengths);
+}
+
+// The line moved sideways (mm, to the left in the direction of the line on the page, y down), mitred corners (bevelled
+// where the mitre would be longer than twice the distance)
+function mapExportOffsetLine($iPoints, $iDistance)
+{
+  $count = count($iPoints);
+  $normals = array();
+  for ($i = 0; $i < $count - 1; $i++)
+  {
+    $dx = $iPoints[$i + 1][0] - $iPoints[$i][0];
+    $dy = $iPoints[$i + 1][1] - $iPoints[$i][1];
+    $length = hypot($dx, $dy);
+    $normals[] = $length < 1e-9 ? ($i > 0 ? $normals[$i - 1] : array(0, 0)) : array($dy / $length, -$dx / $length);
+  }
+  $line = array();
+  for ($i = 0; $i < $count; $i++)
+  {
+    list($x, $y) = $iPoints[$i];
+    if ($i == 0 || $i == $count - 1)
+    {
+      $normal = $normals[$i == 0 ? 0 : $count - 2];
+      $line[] = array($x + $normal[0] * $iDistance, $y + $normal[1] * $iDistance);
+      continue;
+    }
+    list($ax, $ay) = $normals[$i - 1];
+    list($bx, $by) = $normals[$i];
+    $mx = $ax + $bx;
+    $my = $ay + $by;
+    $m = hypot($mx, $my);
+    $cos = $m < 1e-9 ? 0 : ($mx * $ax + $my * $ay) / $m;
+    if ($cos < 0.5)
+    {
+      $line[] = array($x + $ax * $iDistance, $y + $ay * $iDistance);
+      $line[] = array($x + $bx * $iDistance, $y + $by * $iDistance);
+      continue;
+    }
+    $line[] = array($x + $mx / $m * $iDistance / $cos, $y + $my / $m * $iDistance / $cos);
+  }
+  return $line;
+}
+
+// The path of a line (mm)
+function mapExportLinePath($iPoints)
+{
+  $n = 'mapExportSvgNumber';
+  $d = '';
+  foreach ($iPoints as $index => $point)
+  {
+    $d .= ($index == 0 ? 'M' : 'L') . $n($point[0]) . ' ' . $n($point[1]);
+  }
+  return $d;
+}
+
+// The place (mm) and the direction (radians, on the page) at a distance along the line (mm on the paper, $iAlong) or at
+// a length on the ground ($iGround, with the lengths of the points)
+function mapExportPointAlong($iPoints, $iAlong, $iLengths = null, $iGround = null)
+{
+  $walked = 0;
+  $count = count($iPoints);
+  for ($i = 0; $i < $count - 1; $i++)
+  {
+    list($ax, $ay) = $iPoints[$i];
+    list($bx, $by) = $iPoints[$i + 1];
+    $segment = hypot($bx - $ax, $by - $ay);
+    if (is_null($iGround))
+    {
+      $inside = $walked + $segment >= $iAlong;
+      $t = $segment > 0 ? ($iAlong - $walked) / $segment : 0;
+    }
+    else
+    {
+      $inside = $iLengths[$i + 1] >= $iGround;
+      $span = $iLengths[$i + 1] - $iLengths[$i];
+      $t = $span > 0 ? ($iGround - $iLengths[$i]) / $span : 0;
+    }
+    if ($inside)
+    {
+      $t = max(0, min(1, $t));
+      return array($ax + ($bx - $ax) * $t, $ay + ($by - $ay) * $t, atan2($by - $ay, $bx - $ax));
+    }
+    $walked += $segment;
+  }
+  return null;
+}
+
+// The symbol of a track, the middle at x, y (mm), $iSize mm across its longer side
+function mapExportTrackSymbolSvg($iSymbol, $iX, $iY, $iSize)
+{
+  $n = 'mapExportSvgNumber';
+  $width = $iSize * $iSymbol['width'] / 1000;
+  $height = $iSize * $iSymbol['height'] / 1000;
+  return sprintf('<svg x="%s" y="%s" width="%s" height="%s" viewBox="%s" preserveAspectRatio="none">%s</svg>', $n($iX - $width / 2),
+                 $n($iY - $height / 2), $n($width), $n($height), $iSymbol['viewBox'], $iSymbol['svg']);
+}
+
+// The finish flag of a track (as trackMarkings/finish.svg), the foot of the pole at x, y (mm), $iHeight mm high
+function mapExportTrackFinishSvg($iX, $iY, $iHeight)
+{
+  $n = 'mapExportSvgNumber';
+  $squares = '';
+  foreach (array(array(2, 0), array(18, 0), array(10, 8), array(26, 8), array(2, 16), array(18, 16), array(34, 16), array(10, 24)) as $square)
+  {
+    $squares .= sprintf('<rect x="%d" y="%d" width="8" height="8"/>', $square[0], $square[1]);
+  }
+  // A clip of its own for each flag: an id can be in the SVG of the page once
+  static $flags = 0;
+  $flags++;
+  return sprintf('<g transform="translate(%s %s) scale(%s)"><rect x="0" y="0" width="4" height="64" fill="#000000"/>' .
+                 '<path d="M2 0L41 16L2 32Z" fill="#ffffff" stroke="#000000" stroke-width="1"/>' .
+                 '<clipPath id="trackFinish%d"><path d="M2 0L41 16L2 32Z"/></clipPath>' .
+                 '<g clip-path="url(#trackFinish%d)" fill="#000000">%s</g></g>',
+                 $n($iX), $n($iY - $iHeight), $n($iHeight / 64), $flags, $flags, $squares);
+}
+
+// The tracks on the page (mm on the page), clipped to the map (and the holes in the frame): first the two lines of all
+// tracks (the first track of the order on top, as on the web), then their symbols, kilometres and finish flags.
+// $oSeen: the tracks seen on the map of the page, in their order.
+function mapExportTracksSvg($iLayout, $iPage, $iMetersPerMm, $iTracks, &$oSeen)
+{
+  $n = 'mapExportSvgNumber';
+  $oSeen = array();
+  // What is seen of the map, with room for the symbols at its edge
+  $pad = MAP_EXPORT_TRACK_FINISH_MM;
+  $rect = array($iLayout['mapX'] - $pad, $iLayout['mapY'] - $pad, $iLayout['mapX'] + $iLayout['mapWidth'] + $pad,
+                $iLayout['mapY'] + $iLayout['mapHeight'] + $pad);
+  $mapRect = array($iLayout['mapX'], $iLayout['mapY'], $iLayout['mapX'] + $iLayout['mapWidth'], $iLayout['mapY'] + $iLayout['mapHeight']);
+  $inside = function ($iX, $iY) use ($rect) {
+    return $iX >= $rect[0] && $iX <= $rect[2] && $iY >= $rect[1] && $iY <= $rect[3];
+  };
+  $lines = array();
+  $marks = array();
+  foreach ($iTracks as $track)
+  {
+    $points = array();
+    foreach ($track['points'] as $point)
+    {
+      $points[] = mapExportPageMm($iLayout, $iPage, $iMetersPerMm, $point[0], $point[1]);
+    }
+    $seen = false;
+    for ($i = 0; $i < count($points) - 1 && !$seen; $i++)
+    {
+      $seen = mapExportSegmentHitsRect($points[$i][0], $points[$i][1], $points[$i + 1][0], $points[$i + 1][1], $mapRect);
+    }
+    if (!$seen)
+    {
+      continue;
+    }
+    $oSeen[] = $track;
+    list($points, $lengths) = mapExportThinLine($points, $track['lengths'], 0.2);
+    $color = $track['color'];
+    $lines[] = sprintf('<g fill="none" stroke="%s" stroke-width="%s" stroke-linejoin="round" stroke-linecap="round"><path d="%s"/><path d="%s"/></g>',
+                       $color, $n(MAP_EXPORT_TRACK_LINE_MM), mapExportLinePath(mapExportOffsetLine($points, MAP_EXPORT_TRACK_OFFSET_MM)),
+                       mapExportLinePath(mapExportOffsetLine($points, -MAP_EXPORT_TRACK_OFFSET_MM)));
+    $mark = '';
+    // The symbol along the track
+    if (!is_null($track['symbol']))
+    {
+      $total = 0;
+      for ($i = 0; $i < count($points) - 1; $i++)
+      {
+        $total += hypot($points[$i + 1][0] - $points[$i][0], $points[$i + 1][1] - $points[$i][1]);
+      }
+      for ($along = MAP_EXPORT_TRACK_SYMBOL_STEP_MM / 2; $along < $total; $along += MAP_EXPORT_TRACK_SYMBOL_STEP_MM)
+      {
+        $at = mapExportPointAlong($points, $along);
+        if (!is_null($at) && $inside($at[0], $at[1]))
+        {
+          $mark .= mapExportTrackSymbolSvg($track['symbol'], $at[0], $at[1], MAP_EXPORT_TRACK_SYMBOL_MM);
+        }
+      }
+    }
+    // Each kilometre: a line across the track and the kilometres beside it (readable, not upside down) on white
+    for ($km = 1; $km * 1000 < $track['length']; $km++)
+    {
+      $at = mapExportPointAlong($points, 0, $lengths, $km * 1000);
+      if (is_null($at) || !$inside($at[0], $at[1]))
+      {
+        continue;
+      }
+      $degrees = rad2deg($at[2]);
+      $text = $km . ' km';
+      $textWidth = mapExportTextWidth($text, MAP_EXPORT_TRACK_KM_TEXT_MM, true);
+      $textDegrees = $degrees > 90 ? $degrees - 180 : ($degrees < -90 ? $degrees + 180 : $degrees);
+      $side = -(MAP_EXPORT_TRACK_KM_MARK_MM / 2 + 0.6 + MAP_EXPORT_TRACK_KM_TEXT_MM / 2);
+      $mark .= sprintf('<g transform="translate(%s %s) rotate(%s)"><path d="M0 %sV%s" fill="none" stroke="%s" stroke-width="0.6"/></g>',
+                       $n($at[0]), $n($at[1]), $n($degrees), $n(-MAP_EXPORT_TRACK_KM_MARK_MM / 2), $n(MAP_EXPORT_TRACK_KM_MARK_MM / 2), $color);
+      $mark .= sprintf('<g transform="translate(%s %s) rotate(%s) translate(0 %s)"><rect x="%s" y="%s" width="%s" height="%s" ' .
+                       'fill="#ffffff" fill-opacity="0.85"/><text x="0" y="%s" font-family="Helvetica, Arial, sans-serif" font-size="%s" font-weight="bold" text-anchor="middle" ' .
+                       'fill="%s">%s</text></g>',
+                       $n($at[0]), $n($at[1]), $n($textDegrees), $n($side), $n(-$textWidth / 2 - 0.3),
+                       $n(-MAP_EXPORT_TRACK_KM_TEXT_MM * 0.55), $n($textWidth + 0.6), $n(MAP_EXPORT_TRACK_KM_TEXT_MM * 1.1),
+                       $n(MAP_EXPORT_TRACK_KM_TEXT_MM * 0.36), $n(MAP_EXPORT_TRACK_KM_TEXT_MM), $color, mapExportXml($text));
+    }
+    $last = $points[count($points) - 1];
+    if ($inside($last[0], $last[1]))
+    {
+      $mark .= mapExportTrackFinishSvg($last[0], $last[1], MAP_EXPORT_TRACK_FINISH_MM);
+    }
+    $marks[] = $mark;
+  }
+  if (count($lines) == 0)
+  {
+    return '';
+  }
+  return '<g clip-path="url(#mapClip)">' . implode('', array_reverse($lines)) . implode('', array_reverse($marks)) . '</g>';
+}
+
+// The legend of the tracks (a row each: the symbol, the two lines in the colour of the track, the name and the
+// length), in rows as the control description (8 wide, a row 1 high), for mapExportPlacedDescriptionSvg
+function mapExportTrackLegend($iTracks)
+{
+  $n = 'mapExportSvgNumber';
+  $svg = '';
+  $nameX = 3.1;
+  $nameWidth = MAP_EXPORT_DESCRIPTION_COLUMNS - $nameX - 0.15;
+  foreach (array_values($iTracks) as $row => $track)
+  {
+    $middle = $row + 0.5;
+    if (!is_null($track['symbol']))
+    {
+      $svg .= mapExportTrackSymbolSvg($track['symbol'], 0.55, $middle, 0.7);
+    }
+    $svg .= sprintf('<g fill="none" stroke="%s" stroke-width="0.075" stroke-linecap="round"><path d="M1.2 %sH2.8"/><path d="M1.2 %sH2.8"/></g>',
+                    $track['color'], $n($middle - 0.125), $n($middle + 0.125));
+    $text = $track['name'] . ($track['length'] >= 50 ? ' ' . number_format($track['length'] / 1000, 1, ',', '') . ' km' : '');
+    $size = min(0.42, $nameWidth / max(0.01, mapExportTextWidth($text, 1, false)));
+    $svg .= sprintf('<text x="%s" y="%s" font-family="Helvetica, Arial, sans-serif" font-size="%s" fill="#000000">%s</text>',
+                    $n($nameX), $n($middle + 0.35 * $size), $n($size),
+                    mapExportXml($text));
+  }
+  // A thin frame around the rows
+  $svg .= sprintf('<rect x="0" y="0" width="%d" height="%d" fill="none" stroke="#000000" stroke-width="0.04"/>',
+                  MAP_EXPORT_DESCRIPTION_COLUMNS, count($iTracks));
+  return array('svg' => $svg, 'rows' => count($iTracks));
+}
+
+// The legend of the tracks keeps this much (mm) from what the frame reserves and is a track when it is nearer
+define('MAP_EXPORT_LEGEND_GAP_MM', 0.5);
+define('MAP_EXPORT_LEGEND_TRACK_MM', 1.5);
+// The legend is on the orienteering map when more than this share of it has the map
+define('MAP_EXPORT_LEGEND_MAP_SHARE', 0.02);
+
+// The distance (mm) from a point to a rectangle (left, top, right, bottom), 0 inside
+function mapExportPointRectDistance($iX, $iY, $iRect)
+{
+  return hypot(max($iRect[0] - $iX, 0, $iX - $iRect[2]), max($iRect[1] - $iY, 0, $iY - $iRect[3]));
+}
+
+// The distance from a point to a segment
+function mapExportPointSegmentDistance($iX, $iY, $iAx, $iAy, $iBx, $iBy)
+{
+  $dx = $iBx - $iAx;
+  $dy = $iBy - $iAy;
+  $length = $dx * $dx + $dy * $dy;
+  $t = $length > 0 ? max(0, min(1, (($iX - $iAx) * $dx + ($iY - $iAy) * $dy) / $length)) : 0;
+  return hypot($iX - $iAx - $t * $dx, $iY - $iAy - $t * $dy);
+}
+
+// The distance (mm) from a rectangle to the nearest line (points in mm), 0 when a line touches it, INF without lines
+function mapExportRectLinesDistance($iRect, $iLines)
+{
+  $best = INF;
+  foreach ($iLines as $points)
+  {
+    for ($i = 0; $i < count($points) - 1; $i++)
+    {
+      list($ax, $ay) = $points[$i];
+      list($bx, $by) = $points[$i + 1];
+      // Far from the rectangle: not nearer than the best
+      if (min($ax, $bx) - $iRect[2] > $best || $iRect[0] - max($ax, $bx) > $best || min($ay, $by) - $iRect[3] > $best ||
+          $iRect[1] - max($ay, $by) > $best)
+      {
+        continue;
+      }
+      if (mapExportSegmentHitsRect($ax, $ay, $bx, $by, $iRect))
+      {
+        return 0;
+      }
+      $best = min($best, mapExportPointRectDistance($ax, $ay, $iRect), mapExportPointRectDistance($bx, $by, $iRect),
+                  mapExportPointSegmentDistance($iRect[0], $iRect[1], $ax, $ay, $bx, $by),
+                  mapExportPointSegmentDistance($iRect[2], $iRect[1], $ax, $ay, $bx, $by),
+                  mapExportPointSegmentDistance($iRect[0], $iRect[3], $ax, $ay, $bx, $by),
+                  mapExportPointSegmentDistance($iRect[2], $iRect[3], $ax, $ay, $bx, $by));
+    }
+  }
+  return $best;
+}
+
+// Is the orienteering map drawn at the point (mercator): the tile of the zoom level there isn't transparent. The tiles
+// are kept for the request.
+function mapExportHasMapAt($iLayerId, $iZoom, $iX, $iY)
+{
+  static $tiles = array();
+  $resolution = mapExportResolution($iZoom);
+  $px = ($iX + MAP_EXPORT_HALF_WORLD) / $resolution;
+  $py = (MAP_EXPORT_HALF_WORLD - $iY) / $resolution;
+  $tx = intval(floor($px / 256));
+  $ty = intval(floor($py / 256));
+  $count = intval(pow(2, $iZoom));
+  if ($tx < 0 || $ty < 0 || $tx >= $count || $ty >= $count)
+  {
+    return false;
+  }
+  $key = $iLayerId . '/' . $iZoom . '/' . $tx . '/' . $ty;
+  if (!array_key_exists($key, $tiles))
+  {
+    if (count($tiles) > 200)
+    {
+      foreach ($tiles as $tile)
+      {
+        if ($tile !== false)
+        {
+          mapExportImageDestroy($tile);
+        }
+      }
+      $tiles = array();
+    }
+    $file = mapExportTileFile($iLayerId, $iZoom, $tx, $ty);
+    $tile = $file != '' && is_file($file) ? @imagecreatefrompng($file) : false;
+    if ($tile !== false && !imageistruecolor($tile))
+    {
+      imagepalettetotruecolor($tile);
+    }
+    $tiles[$key] = $tile;
+  }
+  $tile = $tiles[$key];
+  if ($tile === false)
+  {
+    return false;
+  }
+  $x = min(imagesx($tile) - 1, max(0, intval(($px - $tx * 256) * imagesx($tile) / 256)));
+  $y = min(imagesy($tile) - 1, max(0, intval(($py - $ty * 256) * imagesy($tile) / 256)));
+  return ((imagecolorat($tile, $x, $y) >> 24) & 0x7F) < 100;
+}
+
+// How much (0-1) of the rectangle (mm from the upper left corner of the map of the page) has the orienteering map, at
+// points about every 2 mm
+function mapExportMapShare($iLayerId, $iZoom, $iPage, $iMetersPerMm, $iRect)
+{
+  $cols = max(2, (int) ceil(($iRect[2] - $iRect[0]) / 2));
+  $rows = max(2, (int) ceil(($iRect[3] - $iRect[1]) / 2));
+  $found = 0;
+  for ($row = 0; $row < $rows; $row++)
+  {
+    $y = $iRect[1] + ($row + 0.5) * ($iRect[3] - $iRect[1]) / $rows;
+    for ($col = 0; $col < $cols; $col++)
+    {
+      $x = $iRect[0] + ($col + 0.5) * ($iRect[2] - $iRect[0]) / $cols;
+      if (mapExportHasMapAt($iLayerId, $iZoom, $iPage['left'] + $x * $iMetersPerMm, $iPage['top'] - $y * $iMetersPerMm))
+      {
+        $found++;
+      }
+    }
+  }
+  return $found / ($cols * $rows);
+}
+
+// The places of the legend (upper left corner, mm from the upper left corner of the map) in the corners of the map,
+// w x h mm. Where the frame reserves something in a corner the legend is also moved along each edge until it is free
+// (down or up, and right or left). Places that are over what the frame reserves or outside the map are left out.
+function mapExportLegendCandidates($iLayout, $iWidth, $iHeight)
+{
+  $gap = MAP_EXPORT_LEGEND_GAP_MM;
+  $reserved = array_map(function ($iRect) use ($gap) {
+    return array($iRect[0] - $gap, $iRect[1] - $gap, $iRect[2] + $gap, $iRect[3] + $gap);
+  }, mapExportDescriptionReserved($iLayout));
+  $freeX = $iLayout['mapWidth'] - $iWidth;
+  $freeY = $iLayout['mapHeight'] - $iHeight;
+  if ($freeX < 0 || $freeY < 0)
+  {
+    return array();
+  }
+  // The reserved rectangle the legend at x, y is over, null when none
+  $blocking = function ($iX, $iY) use ($reserved, $iWidth, $iHeight) {
+    foreach ($reserved as $rect)
+    {
+      if ($iX < $rect[2] && $iX + $iWidth > $rect[0] && $iY < $rect[3] && $iY + $iHeight > $rect[1])
+      {
+        return $rect;
+      }
+    }
+    return null;
+  };
+  $candidates = array();
+  foreach (array(array(0, 0), array($freeX, 0), array(0, $freeY), array($freeX, $freeY)) as $corner)
+  {
+    list($cornerX, $cornerY) = $corner;
+    if (is_null($blocking($cornerX, $cornerY)))
+    {
+      $candidates[] = array($cornerX, $cornerY);
+      continue;
+    }
+    // Along the edge: down from a top corner, up from a bottom corner, then right from a left corner, left from a right one
+    foreach (array('y', 'x') as $axis)
+    {
+      $x = $cornerX;
+      $y = $cornerY;
+      for ($moves = 0; $moves < 10 && !is_null($rect = $blocking($x, $y)); $moves++)
+      {
+        if ($axis == 'y')
+        {
+          $y = $cornerY == 0 ? $rect[3] : $rect[1] - $iHeight;
+        }
+        else
+        {
+          $x = $cornerX == 0 ? $rect[2] : $rect[0] - $iWidth;
+        }
+      }
+      if (is_null($blocking($x, $y)) && $x >= -1e-9 && $y >= -1e-9 && $x <= $freeX + 1e-9 && $y <= $freeY + 1e-9)
+      {
+        $candidates[] = array(max(0, min($freeX, $x)), max(0, min($freeY, $y)));
+      }
+    }
+  }
+  return $candidates;
+}
+
+// The legend of the tracks on each page of a map with tracks, placed on the server (the web only guesses where it is
+// when it places the pages): in a corner of the map, never over what the frame reserves (the copyright, the shield of
+// OK Orion, the waves), and where the frame has something in the corner moved along the edge. In this order:
+//   not over a track (at least MAP_EXPORT_LEGEND_TRACK_MM from it),
+//   a corner without the orienteering map,
+//   the corner farthest from the tracks (5 mm steps),
+//   the place with the least of the map around it (5 mm around it), then the farthest from the tracks.
+// Returns the pages with the place of the legend (null on a page without a track).
+function mapExportPlaceTrackLegends($iParameters)
+{
+  $p = $iParameters;
+  $layout = mapExportFrameLayout($p['paper'], $p['orientation'], $p['frame']);
+  $zoom = intval(mapExportSetting('cMAP_EXPORT_ZOOM_PREVIEW', 15));
+  $coursePages = $p['coursePages'];
+  foreach (mapExportItemPages($layout, $p) as $index => $page)
+  {
+    if (!isset($coursePages[$index]))
+    {
+      continue;
+    }
+    $pageLayout = mapExportPageLayout($layout, $page);
+    $mpm = $page['metersPerMm'];
+    $mapRect = array(0, 0, $pageLayout['mapWidth'], $pageLayout['mapHeight']);
+    // The tracks seen on the page, in mm from the upper left corner of the map
+    $lines = array();
+    foreach (mapExportItemTracks($p, $page) as $track)
+    {
+      $points = array();
+      foreach ($track['points'] as $point)
+      {
+        $points[] = array(($point[0] - $page['left']) / $mpm, ($page['top'] - $point[1]) / $mpm);
+      }
+      $seen = false;
+      for ($i = 0; $i < count($points) - 1 && !$seen; $i++)
+      {
+        $seen = mapExportSegmentHitsRect($points[$i][0], $points[$i][1], $points[$i + 1][0], $points[$i + 1][1], $mapRect);
+      }
+      if ($seen)
+      {
+        $thin = mapExportThinLine($points, array_fill(0, count($points), 0), 1);
+        $lines[] = $thin[0];
+      }
+    }
+    if (count($lines) == 0)
+    {
+      $coursePages[$index]['description'] = null;
+      continue;
+    }
+    $before = $coursePages[$index]['description'];
+    $rows = count($lines);
+    $rowMm = mapExportFittingRowMm(is_array($before) ? floatval($before['rowMm']) : 6, $rows, $pageLayout, null);
+    $width = MAP_EXPORT_DESCRIPTION_COLUMNS * $rowMm + 2 * MAP_EXPORT_DESCRIPTION_PAD_MM;
+    $height = $rows * $rowMm + 2 * MAP_EXPORT_DESCRIPTION_PAD_MM;
+    $best = null;
+    foreach (mapExportLegendCandidates($pageLayout, $width, $height) as $candidate)
+    {
+      list($x, $y) = $candidate;
+      $rect = array($x, $y, $x + $width, $y + $height);
+      $distance = mapExportRectLinesDistance($rect, $lines);
+      $onMap = mapExportMapShare($p['layerId'], $zoom, $page, $mpm, $rect) > MAP_EXPORT_LEGEND_MAP_SHARE;
+      $around = mapExportMapShare($p['layerId'], $zoom, $page, $mpm, array($x - 5, $y - 5, $x + $width + 5, $y + $height + 5));
+      $far = is_finite($distance) ? $distance : 10000;
+      $key = array($distance < MAP_EXPORT_LEGEND_TRACK_MM ? 1 : 0, $onMap ? 1 : 0, -floor($far / 5), round($around, 2), -$far);
+      if (is_null($best) || $key < $best['key'])
+      {
+        $best = array('key' => $key, 'x' => $x, 'y' => $y);
+      }
+    }
+    $coursePages[$index]['description'] = is_null($best) ? $before
+      : array('x' => round($best['x'], 2), 'y' => round($best['y'], 2), 'rowMm' => round($rowMm, 3));
+  }
+  return $coursePages;
 }
 
 // ##########################################################
@@ -4100,6 +5029,11 @@ function mapExportItemPages($iLayout, $iParameters)
       $page['description'] = isset($coursePage['description']) ? $coursePage['description'] : null;
       $page['ads'] = isset($coursePage['ads']) && is_array($coursePage['ads']) ? $coursePage['ads'] : array();
       $page['frameCuts'] = isset($coursePage['frameCuts']) && is_array($coursePage['frameCuts']) ? $coursePage['frameCuts'] : array();
+      // The tracks of a page of a map with tracks (all chosen tracks when it is missing)
+      if (isset($coursePage['trackIds']) && is_array($coursePage['trackIds']))
+      {
+        $page['trackIds'] = array_map('strval', $coursePage['trackIds']);
+      }
       $pages[] = $page;
     }
     foreach (array_keys($pages) as $index)
@@ -4258,6 +5192,17 @@ function mapExportCheckItem($iInput, $iQuality, $iOsm = false, $iPrint = false)
     $p['layerId'] = is_string($value('layerId')) && isset($layers[$value('layerId')]) ? $value('layerId') : mapExportLayerId(null);
     $prices = mapExportMapPrices();
   }
+  // The map with running or ski tracks: the price of the map, the pages placed by the web around the tracks
+  $tracks = null;
+  if (is_null($package) && !is_null($value('trackIds')))
+  {
+    $tracks = mapExportValidTracks(json_decode(json_encode($value('trackIds')), true));
+    if (is_string($tracks))
+    {
+      return array('error' => $tracks);
+    }
+    $p['trackIds'] = array_column($tracks, 'trackId');
+  }
   // Printed by the club: the price per runner (the copies) of the package or of the map without a course
   $print = null;
   if ($iPrint)
@@ -4320,6 +5265,26 @@ function mapExportCheckItem($iInput, $iQuality, $iOsm = false, $iPrint = false)
     $p['rows'] = 1;
     $p['lng'] = $p['coursePages'][0]['lng'];
     $p['lat'] = $p['coursePages'][0]['lat'];
+  }
+  elseif (!is_null($tracks))
+  {
+    $trackPages = mapExportValidTrackPages(json_decode(json_encode($value('trackPages')), true), $p['trackIds']);
+    if (is_string($trackPages))
+    {
+      return array('error' => $trackPages);
+    }
+    $p['coursePages'] = $trackPages;
+    // The orientation chosen, else the one of most pages (each page has its own)
+    $landscapes = count(array_filter($trackPages, function ($iPage) {
+      return $iPage['orientation'] == 'LANDSCAPE';
+    }));
+    $p['orientation'] = $orientation !== 'AUTO' ? $orientation : ($landscapes * 2 > count($trackPages) ? 'LANDSCAPE' : 'PORTRAIT');
+    $p['cols'] = 1;
+    $p['rows'] = 1;
+    $p['lng'] = $trackPages[0]['lng'];
+    $p['lat'] = $trackPages[0]['lat'];
+    // The legend of each page where the server finds the best corner (the map, the frame and the tracks)
+    $p['coursePages'] = mapExportPlaceTrackLegends($p);
   }
   elseif (!is_null($course))
   {
@@ -4426,7 +5391,7 @@ function mapExportCheckItem($iInput, $iQuality, $iOsm = false, $iPrint = false)
   // Every page must have something of the map in the quality (the best zoom level is often not everywhere)
   $coverage = mapExportCoverage($p['layerId'], $p['zoom'], $itemPages);
   $item = array('parameters' => $p, 'package' => $package, 'course' => $course, 'amount' => $amount, 'pages' => $pages,
-                'copies' => $p['copies'], 'coverage' => $coverage, 'print' => $print);
+                'copies' => $p['copies'], 'coverage' => $coverage, 'print' => $print, 'tracks' => $tracks);
   $item['parameters']['title'] = mapExportItemTitle($item);
   $empty = array_keys(array_filter($coverage, function ($iCoverage) {
     return $iCoverage <= 0;
@@ -4505,6 +5470,13 @@ function mapExportItemTitle($iItem)
 {
   $p = $iItem['parameters'];
   $what = is_null($iItem['package']) ? 'Karta' : $iItem['package']['title'] . ' – ' . $iItem['course']['name'];
+  // The map with tracks: the names of the tracks (shortened when there are many)
+  if (isset($iItem['tracks']) && is_array($iItem['tracks']) && count($iItem['tracks']) > 0)
+  {
+    $all = implode(', ', array_column($iItem['tracks'], 'name'));
+    $names = mapExportText($all, 100);
+    $what = 'Karta med spår (' . $names . ($names != mapExportText($all, 10000) ? '…' : '') . ')';
+  }
   // A relay course: the teams and the legs, a map (one print) of each team on each leg
   $relay = isset($p['relayMaps']) && is_array($p['relayMaps']) && count($p['relayMaps']) > 0;
   if ($relay)
@@ -4530,7 +5502,8 @@ function mapExportOrderTitle($iOrder)
   foreach ($iOrder['items'] as $item)
   {
     $p = $item['parameters'];
-    $names[] = (is_null($item['course']) ? 'Karta' : $item['course']['name']) . ' ' . $p['paper'] . ' 1:' . mapExportThousands($p['scale']);
+    $names[] = (is_null($item['course']) ? (empty($item['tracks']) ? 'Karta' : 'Karta med spår') : $item['course']['name']) . ' ' .
+               $p['paper'] . ' 1:' . mapExportThousands($p['scale']);
   }
   return mapExportText(count($iOrder['items']) . ' kartor: ' . implode(', ', $names), 255);
 }
@@ -4630,10 +5603,13 @@ function mapExportPreview($iOrder)
       $pageLayout = mapExportPageLayout($layout, $page);
       // OpenStreetMap as in the PDF, at most the zoom level of the preview
       $osm = empty($p['osm']) ? null : mapExportOsmState($p['scale'], $p['lat'], min($p['zoom'], $previewZoom));
-      $imageKey = isset($page['mapPage']) ? $page['mapPage'] : -1 - $page['index'];
+      // The map is also seen through the holes in the frame
+      list($areaLayout, $areaPage) = mapExportMapArea($pageLayout, $page, $page['metersPerMm']);
+      $imageKey = (isset($page['mapPage']) ? $page['mapPage'] : -1 - $page['index']) . ':' .
+                  md5(json_encode(isset($areaLayout['mapArea']) ? $areaLayout['mapArea'] : null));
       if (!isset($images[$imageKey]))
       {
-        $images[$imageKey] = mapExportPreviewImage($pageLayout, $page, $page['metersPerMm'], $p['layerId'], $courseImages, 900, $osm);
+        $images[$imageKey] = mapExportPreviewImage($areaLayout, $areaPage, $page['metersPerMm'], $p['layerId'], $courseImages, 900, $osm);
       }
       $image = $images[$imageKey];
       // EJ BETALD over the map until it is paid (not on a free map)
@@ -4839,17 +5815,10 @@ function mapExportOrderContext($iItemOrder)
   return array('package' => $package, 'course' => $course, 'layout' => $layout, 'pages' => mapExportItemPages($layout, $p));
 }
 
-// The layers of the PDF that the reader can show and hide, in the order of its list (only those with something drawn
-// in them are in the PDF): OpenStreetMap (where the map isn't drawn), the map of the club (raster and vector) and the
-// course (IOF XML or PNG). The frame and the copyright are always seen.
-function mapExportPdfLayers()
-{
-  return array('osm' => 'Baskarta OpenStreetMap', 'map' => trim('Baskarta ' . mapExportClubName()), 'course' => 'Bana', 'ads' => 'Reklam');
-}
-
 // Makes one page of the PDF of an item and saves it (the page and its images) in the folder of the order, so a large
-// map can be made one page per request. Nothing is done when the page is already made. The page has the layers of
-// mapExportPdfLayers and is georeferenced (the map rectangle, see MapExportPdfPage::setGeoreference).
+// map can be made one page per request. Nothing is done when the page is already made. The page is georeferenced
+// (the map rectangle, see MapExportPdfPage::setGeoreference). The PDF has no layers (optional content): some readers
+// drew them in another order than the page draws them.
 function mapExportRenderPage($iItemOrder, $iPageIndex, $iContext = null)
 {
   $dir = mapExportOrderDir($iItemOrder);
@@ -4867,16 +5836,23 @@ function mapExportRenderPage($iItemOrder, $iPageIndex, $iContext = null)
   $page = $context['pages'][$iPageIndex];
   $layout = mapExportPageLayout($context['layout'], $page);
   $pdfPage = new MapExportPdfPage($layout['pageWidth'], $layout['pageHeight'], $dir);
-  $pdfPage->defineLayers(mapExportPdfLayers());
   $pdfPage->setGeoreference($layout['mapX'], $layout['mapY'], $layout['mapWidth'], $layout['mapHeight'], mapExportLng($page['left']),
                             mapExportLat($page['bottom']), mapExportLng($page['right']), mapExportLat($page['top']));
   // OpenStreetMap where the orienteering map isn't drawn (when the server still has it)
   $osm = !empty($p['osm']) && mapExportOsmEnabled() ? mapExportOsmState($p['scale'], $p['lat'], $p['zoom']) : null;
   // The white areas of the course clip the map away (nothing of the map is under them)
   $white = mapExportCourseWhitePolygons($layout, $page, $page['metersPerMm'], $context['course']);
-  // What of the vector maps all pages of the item show, so the tiles they share are the same (in the PDF once)
-  $cull = mapExportVectorCull($context['pages'], mapExportCourseWhiteMercator($layout, $context['course']));
-  $mapOver = mapExportDrawMap($pdfPage, $layout, $page, $page['metersPerMm'], mapExportLayerId(isset($p['layerId']) ? $p['layerId'] : null),
+  // What of the vector maps all pages of the item show (also through the holes in the frame), so the tiles they share
+  // are the same (in the PDF once)
+  $areaPages = array();
+  foreach ($context['pages'] as $other)
+  {
+    list(, $areaPages[]) = mapExportMapArea(mapExportPageLayout($context['layout'], $other), $other, $other['metersPerMm']);
+  }
+  $cull = mapExportVectorCull($areaPages, mapExportCourseWhiteMercator($layout, $context['course']));
+  // The map is also seen through the holes in the frame
+  list($areaLayout, $areaPage) = mapExportMapArea($layout, $page, $page['metersPerMm']);
+  $mapOver = mapExportDrawMap($pdfPage, $areaLayout, $areaPage, $page['metersPerMm'], mapExportLayerId(isset($p['layerId']) ? $p['layerId'] : null),
                               $p['zoom'], mapExportCourseChunks($context['course']), $osm, mapExportIsSprint($p['scale']), $white, $cull);
   $svg = new MapExportSvg($pdfPage);
   if ($mapOver != '')
@@ -5099,11 +6075,52 @@ function mapExportRectYears($iShapes, $iLeft, $iTop, $iRight, $iBottom)
   return $years;
 }
 
-// The first and the last year of the maps in the rectangle, null when no area is there
+// An area counts in the copyright of a page when it is seen (no newer area over it) on at least this much (%) of the
+// orienteering map seen on the page (where an area is, not the rest of the map rectangle)
+define('MAP_EXPORT_YEAR_MIN_PERCENT', 10);
+
+// The first and the last year of the maps of the copyright of a page (the map on it is the rectangle, mercator, top >
+// bottom): the years of the areas seen on at least MAP_EXPORT_YEAR_MIN_PERCENT of the orienteering map seen on the page
+// (the newest area at 48 x 48 points, of the points where an area is). Null when no area is seen.
 function mapExportRectYearRange($iShapes, $iLeft, $iTop, $iRight, $iBottom)
 {
-  $years = mapExportRectYears($iShapes, $iLeft, $iTop, $iRight, $iBottom);
-  return count($years) == 0 ? null : array($years[0], $years[count($years) - 1]);
+  $shapes = array_values(array_filter($iShapes, function ($iShape) use ($iLeft, $iTop, $iRight, $iBottom) {
+    return $iShape['box'][0] <= $iRight && $iShape['box'][2] >= $iLeft && $iShape['box'][1] <= $iTop && $iShape['box'][3] >= $iBottom;
+  }));
+  if (count($shapes) == 0)
+  {
+    return null;
+  }
+  $steps = 48;
+  // The points where each area is seen (the shapes are the newest first)
+  $seen = array_fill(0, count($shapes), 0);
+  for ($row = 0; $row < $steps; $row++)
+  {
+    $y = $iTop - ($row + 0.5) * ($iTop - $iBottom) / $steps;
+    for ($col = 0; $col < $steps; $col++)
+    {
+      $x = $iLeft + ($col + 0.5) * ($iRight - $iLeft) / $steps;
+      foreach ($shapes as $index => $shape)
+      {
+        if (mapExportInShape($shape, $x, $y))
+        {
+          $seen[$index]++;
+          break;
+        }
+      }
+    }
+  }
+  $years = array();
+  // Of the orienteering map seen on the page
+  $minPoints = MAP_EXPORT_YEAR_MIN_PERCENT / 100 * array_sum($seen);
+  foreach ($seen as $index => $points)
+  {
+    if ($points > 0 && $points >= $minPoints - 1e-9)
+    {
+      $years[] = $shapes[$index]['year'];
+    }
+  }
+  return count($years) == 0 ? null : array(min($years), max($years));
 }
 
 // How much of the area of the maps of the layer (0-100) is drawn after the break year, where the areas overlap the

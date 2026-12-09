@@ -622,8 +622,11 @@ switch ($input->iType)
         foreach ($cMAP_EXPORT_ORIENTATIONS as $orientation)
         {
           $layout = mapExportFrameLayout($paper, $orientation, $frameId);
+          // reserved: what the legend of the tracks must not cover (the copyright and what the frame draws on the map)
           $rows->layouts[] = array('frame' => $frameId, 'paper' => $paper, 'orientation' => $orientation, 'pageWidth' => $layout['pageWidth'],
-                                   'pageHeight' => $layout['pageHeight'], 'mapWidth' => $layout['mapWidth'], 'mapHeight' => $layout['mapHeight']);
+                                   'pageHeight' => $layout['pageHeight'], 'mapX' => $layout['mapX'], 'mapY' => $layout['mapY'],
+                                   'mapWidth' => $layout['mapWidth'], 'mapHeight' => $layout['mapHeight'],
+                                   'reserved' => mapExportDescriptionReserved($layout));
         }
       }
     }
@@ -676,6 +679,8 @@ switch ($input->iType)
     }
     // In the address of the examples, a new one when they are changed (the browser keeps them for a day)
     $rows->exampleVersion = mapExportExampleVersion($rows->frames);
+    // The running and ski tracks that can be bought on the map (none when the club has no MAP_TRACKS)
+    $rows->tracks = mapExportPublicTracks();
     break;
 
   case 'FRAME_EXAMPLE':
@@ -782,8 +787,10 @@ switch ($input->iType)
   case 'ORDER':
     $valid = mapExportValidOrder($input);
     // Paid with an invoice: somebody logged in, the invoice is mailed to the address (SEND_INVOICE), at most
-    // MAP_EXPORT_INVOICES_PER_DAY to an address. A free map or an administrator doesn't pay.
-    $byInvoice = isset($input->paymentMethod) && $input->paymentMethod === 'INVOICE' && $valid['amount'] > 0 && !$isAdmin;
+    // MAP_EXPORT_INVOICES_PER_DAY to an address. A free map, or an administrator who takes it without paying, is not paid.
+    // An administrator gets the map without paying (asAdmin, also when an older web doesn't send it), or pays as anyone
+    $asAdmin = $isAdmin && !(isset($input->asAdmin) && $input->asAdmin === false);
+    $byInvoice = isset($input->paymentMethod) && $input->paymentMethod === 'INVOICE' && $valid['amount'] > 0 && !$asAdmin;
     $invoiceEmail = null;
     $dueDays = 30;
     if ($byInvoice)
@@ -818,7 +825,7 @@ switch ($input->iType)
                     "AND NOT EXISTS (SELECT 1 FROM SWISH_PAYMENTS s WHERE s.MAP_ORDER_ID = MAP_ORDERS.ORDER_ID)");
     $token = bin2hex(random_bytes(16));
     // An administrator doesn't pay, the price is saved but nothing is paid
-    $status = $valid['amount'] <= 0 ? 'FREE' : ($isAdmin ? 'ADMIN' : 'UNPAID');
+    $status = $valid['amount'] <= 0 ? 'FREE' : ($asAdmin ? 'ADMIN' : 'UNPAID');
     // The map is the person's who is logged in (the user, and the Google/Facebook account), on every device
     mxSaveGuest();
     $withOAuth = mapExportHasOAuthColumn();
