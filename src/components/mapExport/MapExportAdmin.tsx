@@ -45,6 +45,7 @@ import {
   IMapPrices,
   IMapPrintSettings,
   IMapYearSettings,
+  mapPackageGroups,
   mapPapers,
   mapQualities
 } from '../../models/mapExportModel';
@@ -88,7 +89,8 @@ const newPackage = (prices: IMapPrices, scale: number, layerId: string): Package
   circleMm: 5,
   prices,
   active: false,
-  sortOrder: 0
+  sortOrder: 0,
+  group: 'TRAINING'
 });
 
 /** Map sales: the prices, the training packages with their courses, and the purchases */
@@ -631,6 +633,7 @@ const MapExportAdmin = observer(() => {
                   {layers.length > 1 ? `${layerTitle(p.layerId)} · ` : ''}
                   {formatScales(packageScales(p))} · {t('mapExport.Courses', { count: p.courses.length })}
                 </Typography.Text>
+                {p.group === 'OLD_EVENT' ? <Tag>{t('mapExport.PackageTagOLD_EVENT')}</Tag> : null}
                 {!p.active ? <Tag>{t('mapExport.Hidden')}</Tag> : null}
               </Space>
             ),
@@ -887,6 +890,17 @@ const MapExportAdmin = observer(() => {
               />
             </Form.Item>
             <Space wrap size="large">
+              <Form.Item label={t('mapExport.PackageGroup')} tooltip={t('mapExport.PackageGroupInfo')}>
+                <Select
+                  style={{ minWidth: 180 }}
+                  value={editPackage.group ?? 'TRAINING'}
+                  options={mapPackageGroups.map(group => ({
+                    value: group,
+                    label: t(`mapExport.PackageGroup${group}`)
+                  }))}
+                  onChange={group => setEditPackage({ ...editPackage, group })}
+                />
+              </Form.Item>
               {layers.length > 1 ? (
                 <Form.Item label={t('mapExport.Map')}>
                   <Select

@@ -1,7 +1,8 @@
 import { Tag, Tooltip } from 'antd';
 import dayjs from 'dayjs';
 import { TFunction } from 'i18next';
-import { IInvoice, InvoiceStatus } from '../../models/invoiceModel';
+import { IInvoice, IMailPayment, InvoiceBatchType, InvoiceStatus } from '../../models/invoiceModel';
+import { IClubInfoProps, IInvoiceProps } from '../../models/mobxClubModel';
 
 const moneyFormatter = new Intl.NumberFormat('sv-SE', { style: 'currency', currency: 'SEK' });
 // The non-breaking spaces from Intl (U+00A0 and U+202F) as normal spaces
@@ -17,7 +18,26 @@ export const invoiceLeft = (invoice: IInvoice) =>
 /** Unpaid, but a part is paid (the status is still UNPAID in the database) */
 export const isPartlyPaid = (invoice: IInvoice) => invoice.status === 'UNPAID' && invoice.paidAmount > 0;
 
-export type InvoiceFilterStatus = InvoiceStatus | 'OVERDUE' | 'PARTLY_PAID' | 'HANDLED';
+/** NO_EMAIL only in the filter of the overview: unpaid and nobody of the invoice has an email address (printed) */
+export type InvoiceFilterStatus = InvoiceStatus | 'OVERDUE' | 'PARTLY_PAID' | 'HANDLED' | 'NO_EMAIL';
+
+/** Unpaid and nobody of the invoice has an email address, the invoice and the reminders are printed */
+export const lacksEmail = (invoice: IInvoice) => invoice.status === 'UNPAID' && invoice.reminderEmails === 0;
+
+/** The account of the club in the mails of the invoices ({mottagare}, {konto}, ...), the server doesn't know it */
+export const mailPayment = (club: {
+  title: string;
+  clubInfo: IClubInfoProps;
+  invoice: IInvoiceProps;
+}): IMailPayment => ({
+  payee: club.clubInfo.name || club.title,
+  accountType: club.invoice.account ? (club.invoice.accountType ?? 'Bankgiro') : '',
+  account: club.invoice.account ?? '',
+  iban: club.invoice.iban ?? '',
+  bic: club.invoice.bic ?? '',
+  bankName: club.invoice.bankName ?? '',
+  swishNumber: club.invoice.swishNumber ?? ''
+});
 
 /**
  * A member can mark the invoice as handled with a payment registered in the bank at most this many days after the due
@@ -44,6 +64,7 @@ const statusColors: Record<InvoiceFilterStatus, string> = {
   PAID: 'green',
   OVERPAID: 'blue',
   HANDLED: 'cyan',
+  NO_EMAIL: 'volcano',
   CANCELLED: 'default',
   REFUNDED: 'magenta'
 };
@@ -63,7 +84,11 @@ export const invoiceDisplayStatuses = (invoice: IInvoice): InvoiceFilterStatus[]
 export const invoiceMatchesStatus = (invoice: IInvoice, filter: InvoiceFilterStatus[]) =>
   filter.length === 0 ||
   filter.some(status =>
-    status === 'UNPAID' ? invoice.status === 'UNPAID' : invoiceDisplayStatuses(invoice).includes(status)
+    status === 'UNPAID'
+      ? invoice.status === 'UNPAID'
+      : status === 'NO_EMAIL'
+        ? lacksEmail(invoice)
+        : invoiceDisplayStatuses(invoice).includes(status)
   );
 
 /** Paid on the date, or a payment registered in the bank for the date in the future */
@@ -95,6 +120,13 @@ const MemberHandledTag = ({ invoice, t }: { invoice: IInvoice; t: TFunction }) =
   </Tooltip>
 );
 
+/** Unpaid without an email address, in the overview (the member doesn't need to see it) */
+export const NoEmailTag = ({ t }: { t: TFunction }) => (
+  <Tooltip title={t('invoices.NoEmailInfo')}>
+    <Tag color={statusColors.NO_EMAIL}>{t('invoices.StatusNO_EMAIL')}</Tag>
+  </Tooltip>
+);
+
 /** The status, and for a partly paid invoice what is paid and what is left */
 export const InvoiceStatusTag = ({ invoice, t }: { invoice: IInvoice; t: TFunction }) => (
   <>
@@ -118,6 +150,53 @@ export const InvoiceStatusTag = ({ invoice, t }: { invoice: IInvoice; t: TFuncti
   </>
 );
 
+/** The words of a search, each must be found (also a part of a word or of a phrase like "markerat som hanterad") */
+export const searchWords = (search: string) => search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+
+/**
+ * The texts an invoice is found by: the title and the type of the batch, the recipient, the message, the statuses
+ * as on the invoice ("Förfallen") and as in the summary of the batch ("förfallna", "markerat som hanterade").
+ */
+export const invoiceSearchText = (
+  invoice: IInvoice,
+  batch: { title: string; batchType: InvoiceBatchType },
+  t: TFunction
+) => {
+  // The summary texts of the batch without the numbers
+  const plural = (
+    key: 'invoices.BatchSummary' | 'invoices.BatchOverdue' | 'invoices.BatchPartlyPaid' | 'invoices.BatchHandled'
+  ) => [1, 2].map(count => t(key, { count, paid: count }).replace(/\d+/g, '')).join(' ');
+  const statuses = invoiceDisplayStatuses(invoice);
+  return [
+    batch.title,
+    t(`invoices.Type${batch.batchType}`),
+    invoice.recipientName,
+    invoice.familyId ? t('invoices.Family') : '',
+    invoice.message,
+    ...statuses.map(status => t(`invoices.Status${status}`)),
+    invoice.status === 'PAID' || invoice.status === 'OVERPAID' ? plural('invoices.BatchSummary') : '',
+    statuses.includes('OVERDUE') ? plural('invoices.BatchOverdue') : '',
+    statuses.includes('PARTLY_PAID') ? plural('invoices.BatchPartlyPaid') : '',
+    statuses.includes('HANDLED') ? `${plural('invoices.BatchHandled')} ${memberHandledText(invoice, t)}` : '',
+    lacksEmail(invoice) ? t('invoices.StatusNO_EMAIL') : ''
+  ]
+    .join(' \n ')
+    .toLowerCase();
+};
+
+/** All the words of the search in the texts of the invoice, or the invoice number */
+export const invoiceMatchesSearch = (
+  invoice: IInvoice,
+  batch: { title: string; batchType: InvoiceBatchType },
+  words: string[],
+  t: TFunction
+) => {
+  if (words.length === 0) return true;
+  if (words.length === 1 && words[0] === String(invoice.invoiceId)) return true;
+  const text = invoiceSearchText(invoice, batch, t);
+  return words.every(word => text.includes(word));
+};
+
 export const invoiceStatusOptions = (t: TFunction): { value: InvoiceFilterStatus; label: string }[] =>
   (
     [
@@ -125,6 +204,7 @@ export const invoiceStatusOptions = (t: TFunction): { value: InvoiceFilterStatus
       'PARTLY_PAID',
       'OVERDUE',
       'HANDLED',
+      'NO_EMAIL',
       'PAID',
       'OVERPAID',
       'REFUNDED',

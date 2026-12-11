@@ -36,6 +36,8 @@ export interface IInvoice {
   paidDate: string | null;
   reminders: number;
   lastReminderDate: string | null;
+  /** When the invoice was emailed (the template INVOICE), missing from an older server or before the last part of patch 2.8 */
+  emailSentDate?: string | null;
   /** Unpaid after the due date */
   isOverdue: boolean;
   /** The number of email addresses a reminder is sent to, no reminder without any */
@@ -207,10 +209,144 @@ export interface ISwishStatusResponse {
   invoiceStatus: InvoiceStatus;
 }
 
-export interface IReminderResponse {
-  reminders: { invoiceId: number; recipientName: string; sentTo: string[] }[];
+/** A payer that isn't in the family of the recipient, saved when a payment of the recipient is registered */
+export interface IInvoicePayer {
+  payerName: string;
+  userId: number | null;
+  competitorId: number | null;
+  familyId: number | null;
+}
+
+export interface ISavedInvoicePayer extends IInvoicePayer {
+  payerId: number;
+  /** The user, competitor or family the payer pays for */
+  recipientName: string;
+  creDate: string;
+}
+
+/**
+ * A change of what is paid in the history of an invoice: from the bookkeeping (the comment "Fortnox ver A935: Name"),
+ * by hand or with Swish. Nothing of an export of the bookkeeping is saved, only the payments of the invoices.
+ */
+export interface IRegisteredPayment {
+  invoiceId: number;
+  recipientName: string;
+  /** YYYY-MM-DD */
+  date: string;
+  /** Negative = paid back or corrected */
+  amount: number;
+  comment: string | null;
+}
+
+export interface IPaymentImportInfoResponse {
+  /** The last part of patch 2.8 isn't run, the payers outside the family can't be saved */
+  payersMissing: boolean;
+  payers: ISavedInvoicePayer[];
+  /** The last three years */
+  registered: IRegisteredPayment[];
+}
+
+/** A payment (or a correction, negative) of an invoice from the bookkeeping */
+export interface IRegisterPayment {
+  invoiceId: number;
+  amount: number;
+  /** YYYY-MM-DD */
+  date: string;
+  /** Saved in the comment of the history, finds the payment when the export is read again */
+  voucher: string;
+  payer: string;
+}
+
+export interface IRegisterPaymentsRequest {
+  iType: 'REGISTER_PAYMENTS';
+  source: string;
+  payments: IRegisterPayment[];
+  payers: IInvoicePayer[];
+}
+
+export interface IRegisterPaymentsResponse {
+  registered: number;
+  /** Already in the history (the same invoice, date, amount and voucher) */
+  skipped: number;
+  savedPayers: number;
   invoices: IInvoice[];
 }
+
+export interface IMailSent {
+  invoiceId: number;
+  recipientName: string;
+  /** Empty when nobody of the invoice has an email address */
+  sentTo: string[];
+}
+
+export interface IReminderResponse {
+  reminders: IMailSent[];
+  invoices: IInvoice[];
+}
+
+export interface ISendInvoicesResponse {
+  sent: IMailSent[];
+  invoices: IInvoice[];
+}
+
+/** The email of the invoice or the reminder */
+export type InvoiceMailType = 'INVOICE' | 'REMINDER';
+export const invoiceMailTypes: InvoiceMailType[] = ['INVOICE', 'REMINDER'];
+
+export interface IInvoiceMailTemplate {
+  subject: string;
+  body: string;
+}
+
+/** A {field} of the templates, the Swedish and the English name (both work) */
+export interface IInvoiceMailField {
+  sv: string;
+  en: string;
+}
+
+export interface IMailTemplatesResponse {
+  /** The saved ones, or the defaults (isDefault) */
+  templates: Record<InvoiceMailType, IInvoiceMailTemplate & { isDefault: boolean }>;
+  defaults: Record<InvoiceMailType, IInvoiceMailTemplate>;
+  fields: IInvoiceMailField[];
+  /** The table CLUB_SETTINGS (patch 2.7) exists */
+  canSave: boolean;
+  /** The last part of patch 2.8 is run, the date the invoice is emailed is saved */
+  emailSentColumn: boolean;
+}
+
+/** A mail as it is sent, also for the invoices without any email address (printed) */
+export interface IInvoiceMailText {
+  invoiceId: number;
+  subject: string;
+  body: string;
+  emails: string[];
+}
+
+export interface IMailTextsResponse {
+  mails: IInvoiceMailText[];
+}
+
+/** The account of the club in the mails ({mottagare}, {konto}, {swish}, ...), the server doesn't know it */
+export interface IMailPayment {
+  payee: string;
+  accountType: string;
+  account: string;
+  iban: string;
+  bic: string;
+  bankName: string;
+  swishNumber: string;
+}
+
+/** The {fields} of the template, e.g. "namn" of "Hej {namn}!" (the name without the braces) */
+export const mailTemplateFields = (template: string) =>
+  Array.from(template.matchAll(/\{([^{}\s]+)\}/g), match => match[1]);
+
+/** The {fields} the server doesn't know, they are sent as they are (any case, Swedish or English names) */
+export const unknownMailFields = (template: string, fields: IInvoiceMailField[]) => {
+  const known = new Set(fields.flatMap(f => [f.sv.toLowerCase(), f.en.toLowerCase()]));
+  return Array.from(new Set(mailTemplateFields(template).filter(name => !known.has(name.toLowerCase()))));
+};
 
 /** Replaces {namn} or {name} with the name of the recipient, the same as the server */
 export const invoiceMessage = (template: string, name: string) =>

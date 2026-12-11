@@ -227,6 +227,10 @@ export interface IMapCourse {
   complete: boolean;
 }
 
+/** The group of a package in the shop, the heading it is shown under */
+export type MapPackageGroup = 'TRAINING' | 'OLD_EVENT';
+export const mapPackageGroups: MapPackageGroup[] = ['TRAINING', 'OLD_EVENT'];
+
 export interface IMapPackage {
   packageId: number;
   title: string;
@@ -239,6 +243,8 @@ export interface IMapPackage {
   prices: IMapPrices;
   active: boolean;
   sortOrder: number;
+  /** Training packages or older ranking events (missing from an older server = TRAINING) */
+  group?: MapPackageGroup;
   courses: IMapCourse[];
   /** The years of the maps under the courses (CONFIG, null when no area is there) */
   years?: IMapYears | null;

@@ -28,11 +28,9 @@ const varendgn: IMobxClubModelProps = {
   invoice: {
     breakMonthDay: '1130',
     daysToDueDate: 21,
-    account: '10 68 79-0',
-    accountType: 'PlusGirot',
+    // account, accountType, iban, bic and swishNumber are in php/include/paymentAccount.php on the server
     message: 'Tävlingsavgift, {name}',
-    // Invoices paid with Swish, see README "Invoices and Swish"
-    // url: 'https://varendgn.se/invoices/invoices.php',
+    url: 'https://oknorrvirdarna.se/invoices/invoices.php',
     invoiceFee: 3
   },
   titleLogo: {

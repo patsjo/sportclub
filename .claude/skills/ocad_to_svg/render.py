@@ -11,10 +11,10 @@ import overprint
 from geo import Geo
 from geom import (PL, intersect_ranges, line_pattern, offset, pieces_points, point_in_poly_many,
                   dist_to_rings, split_parts, subpath)
-from simplify import cost, mercator_tolerance, simplify_subpath
+from simplify import clearance_tolerances, cost, mercator_tolerance, polyline, prepare_lines, simplify_prepared
 from ocd_reader import (OT_AREA, OT_FTEXT, OT_LINE, OT_LTEXT, OT_POINT, OT_RECT, OT_UTEXT, SE_AREA,
                         SE_CIRCLE, SE_DOT, SE_LINE, ST_AREA, ST_LINE, ST_LTEXT, ST_POINT, ST_RECT,
-                        ST_TEXT, X_AREA, X_LEFT, Y_CORNER, Y_DASH, Y_RIGHT, Pt)
+                        ST_TEXT, X_AREA, X_LEFT, Y_CORNER, Y_DASH, Y_HOLE, Y_RIGHT, Pt)
 
 # The coordinates of the vector tiles (svg_to_tiles.py num1) are rounded to this (Mercator metres)
 TILE_STEP = 0.1
@@ -33,15 +33,17 @@ def num(v, digits):
 
 
 def simplify_batch(task):
-    """Worker: [path] with path = [(start, segs, closed)] (local Mercator metres) -> ([d], points before, after)."""
+    """Worker: [path] with path = [(start, segs, closed, prepared)] (local Mercator metres, prepared: see
+    simplify_prepared, None: as it is) -> ([d], points before, after)."""
     paths, tol, digits = task
     out = []
     n_in = n_out = 0
     for subpaths in paths:
         done = []
-        for start, segs, closed in subpaths:
+        for start, segs, closed, prepared in subpaths:
             n_in += cost(segs)
-            segs = simplify_subpath(start, segs, closed, tol)
+            if prepared is not None:
+                start, segs = simplify_prepared(start, segs, closed, prepared, tol)
             n_out += cost(segs)
             done.append((start, segs, closed))
         out.append(format_d(done, digits))
@@ -171,7 +173,39 @@ class Canvas:
         """Simplify all paths (in `workers` processes, default one per core) and put their SVG path data in the
         items."""
         workers = WORKERS if workers is None else workers
-        tasks = [(self.paths[a:a + BATCH], self.tol, self.digits) for a in range(0, len(self.paths), BATCH)]
+        tol = self.tol
+        paths = self.paths
+        if tol > 0:
+            # Every subpath as a polyline, and the tolerance along it from the distance to the other lines
+            flags = [closed for path in paths for _, _, closed in path]
+            lines = prepare_lines([polyline(start, segs, closed, tol) for path in paths for start, segs, closed in path],
+                                  flags)
+            groups = [k for k, path in enumerate(paths) for _ in path]
+            along = clearance_tolerances([line[0] for line in lines], tol, flags, groups,
+                                         [line[4] for line in lines], workers)
+            prepared = iter([line + a for line, a in zip(lines, along)])
+            done = []
+            for path in paths:
+                subs = []
+                for start, segs, closed in path:
+                    prep = next(prepared)          # one for every subpath, in the order of lines
+                    subs.append((start, segs, closed, prep if len(segs) >= 2 else None))
+                done.append(subs)
+            paths = done
+        else:
+            paths = [[(start, segs, closed, None) for start, segs, closed in path] for path in paths]
+        # Batches of about the same work (points), several per worker, so a big path doesn't keep the others waiting
+        weight = [sum(len(prep[0]) if prep is not None else 1 for _, _, _, prep in path) for path in paths]
+        target = max(1, sum(weight) // (max(1, workers) * 6))
+        tasks, cur, w = [], [], 0
+        for path, wt in zip(paths, weight):
+            cur.append(path)
+            w += wt
+            if w >= target or len(cur) >= BATCH:
+                tasks.append((cur, tol, self.digits))
+                cur, w = [], 0
+        if cur:
+            tasks.append((cur, tol, self.digits))
         if workers > 1 and len(tasks) > 1:
             with ProcessPoolExecutor(min(workers, len(tasks))) as ex:
                 results = list(ex.map(simplify_batch, tasks))
@@ -615,11 +649,24 @@ class Renderer:
                     self.draw_border(b, p)
 
     def draw_border(self, b, part):
-        # drop segments flagged as "not drawn" (virtual area border)
-        if not any(p.fx & X_AREA for p in part if not p.ctl):
-            closed = len(part) > 2 and part[0].x == part[-1].x and part[0].y == part[-1].y
-            self.draw_line(b, part, closed_ring=closed)
+        # OCAD closes the border of an area also when the last point isn't the first one (the closing segment of
+        # e.g. a building was missing, fixed 2026-12-11)
+        if len(part) < 2:
             return
+        if part[0].x != part[-1].x or part[0].y != part[-1].y:
+            part = part + [Pt(part[0].x, part[0].y, 0, part[0].fy & ~Y_HOLE)]
+        # drop segments flagged as "not drawn" (virtual area border)
+        hidden = [i for i, p in enumerate(part[:-1]) if not p.ctl and p.fx & X_AREA]
+        if not hidden:
+            self.draw_line(b, part, closed_ring=len(part) > 2)
+            return
+        # start the ring at the end of a hidden segment, so no drawn run is cut at the start point
+        j = hidden[-1] + 1
+        while j < len(part) - 1 and part[j].ctl:
+            j += 1
+        if 0 < j < len(part) - 1:
+            first = part[j]
+            part = part[j:-1] + part[:j] + [Pt(first.x, first.y, 0, first.fy & ~Y_HOLE)]
         runs, cur = [], []
         i = 0
         n = len(part)

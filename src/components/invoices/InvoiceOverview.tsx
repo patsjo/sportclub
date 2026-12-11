@@ -1,9 +1,20 @@
-import { DeleteOutlined, EditOutlined, HistoryOutlined, MailOutlined, PlusOutlined } from '@ant-design/icons';
+import {
+  DeleteOutlined,
+  EditOutlined,
+  FileTextOutlined,
+  HistoryOutlined,
+  ImportOutlined,
+  MailOutlined,
+  PlusOutlined,
+  PrinterOutlined,
+  SendOutlined
+} from '@ant-design/icons';
 import {
   Alert,
   Button,
   Card,
   Checkbox,
+  Dropdown,
   Grid,
   Input,
   message,
@@ -26,34 +37,51 @@ import {
   IInvoice,
   IInvoiceBatch,
   IInvoiceOverviewResponse,
+  IMailSent,
+  IMailTextsResponse,
   InvoiceBatchType,
-  IReminderResponse
+  InvoiceMailType,
+  IReminderResponse,
+  ISendInvoicesResponse
 } from '../../models/invoiceModel';
 import { PostJsonData } from '../../utils/api';
 import { useMobxStore } from '../../utils/mobxStore';
+import { getInvoiceLettersPdf } from '../../utils/pdfInvoiceLetters';
 import { useIsMobile } from '../../utils/useIsMobile';
 import { SpinnerDiv } from '../styled/styled';
 import CreateInvoiceModal from './CreateInvoiceModal';
+import ImportPaymentsModal from './ImportPaymentsModal';
 import InvoiceHistoryModal from './InvoiceHistoryModal';
 import {
   errorText,
   formatMoney,
   InvoiceFilterStatus,
   invoiceLeft,
+  invoiceMatchesSearch,
   invoiceMatchesStatus,
   isMemberHandled,
   InvoiceStatusTag,
   invoiceStatusOptions,
   isClosed,
-  isPartlyPaid
+  isPartlyPaid,
+  searchWords,
+  lacksEmail,
+  mailPayment,
+  NoEmailTag
 } from './invoiceHelper';
+import MailTemplatesModal from './MailTemplatesModal';
 import SetAmountModal, { ISetAmountValues } from './SetAmountModal';
 import SetStatusModal, { ISetStatusValues } from './SetStatusModal';
 
-/** The unpaid invoices a reminder can be sent for, with at least one email address */
-// Not the invoices the member has marked as handled (paid or a payment registered in the bank)
+/**
+ * The unpaid invoices the invoice or a reminder can be emailed for, with at least one email address. Not the invoices
+ * the member has marked as handled (paid or a payment registered in the bank).
+ */
 const canRemind = (invoices: IInvoice[]) =>
   invoices.filter(i => i.status === 'UNPAID' && i.reminderEmails > 0 && !isMemberHandled(i));
+
+/** The unpaid invoices without any email address (not handled by the member), they are printed instead */
+const toPrint = (invoices: IInvoice[]) => invoices.filter(i => lacksEmail(i) && !isMemberHandled(i));
 
 const CardList = styled.div`
   display: flex;
@@ -104,6 +132,9 @@ const InvoiceOverview = observer(() => {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [expandedKeys, setExpandedKeys] = useState<Key[]>([]);
   const [showCreate, setShowCreate] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [printing, setPrinting] = useState(false);
   const [historyInvoice, setHistoryInvoice] = useState<IInvoice>();
   const [statusInvoices, setStatusInvoices] = useState<IInvoice[]>();
   const [amountInvoices, setAmountInvoices] = useState<IInvoice[]>();
@@ -148,30 +179,26 @@ const InvoiceOverview = observer(() => {
   }, []);
 
   const batches = useMemo((): IBatchRow[] => {
-    const text = search.trim().toLowerCase();
-    const filtered = !!text || statusFilter.length > 0;
+    const words = searchWords(search);
+    const filtered = words.length > 0 || statusFilter.length > 0;
     return (data?.batches ?? [])
       .filter(batch => !typeFilter || batch.batchType === typeFilter)
       .map(batch => ({
         ...batch,
         shownInvoices: batch.invoices.filter(
-          invoice =>
-            invoiceMatchesStatus(invoice, statusFilter) &&
-            (!text ||
-              batch.title.toLowerCase().includes(text) ||
-              invoice.recipientName.toLowerCase().includes(text) ||
-              invoice.message.toLowerCase().includes(text) ||
-              String(invoice.invoiceId) === text)
+          invoice => invoiceMatchesStatus(invoice, statusFilter) && invoiceMatchesSearch(invoice, batch, words, t)
         )
       }))
       .filter(batch => !filtered || batch.shownInvoices.length > 0);
-  }, [data, search, statusFilter, typeFilter]);
+  }, [data, search, statusFilter, typeFilter, t]);
 
   const allInvoices = useMemo(() => data?.batches.flatMap(b => b.invoices) ?? [], [data]);
   const selectedInvoices = allInvoices.filter(i => selectedIds.includes(i.invoiceId));
   const selectedUnpaid = selectedInvoices.filter(i => i.status === 'UNPAID');
   const selectedRemindable = canRemind(selectedUnpaid);
   const filterActive = !!search.trim() || statusFilter.length > 0;
+  // The account of the club in the mails, the server doesn't know it
+  const payment = useMemo(() => mailPayment(clubModel), [clubModel]);
 
   const post = useCallback(
     async <T,>(request: Record<string, unknown>) => {
@@ -225,57 +252,156 @@ const InvoiceOverview = observer(() => {
     [amountInvoices, post, replaceInvoices]
   );
 
-  const onRemind = useCallback(
-    async (invoices: IInvoice[]) => {
-      const response = await post<IReminderResponse>({
-        iType: 'REMIND',
-        invoiceIds: invoices.map(i => i.invoiceId)
+  /** One PDF with the letter (the text of the mail) and the invoice for each invoice, for those without email */
+  const printLetters = useCallback(
+    async (type: InvoiceMailType, invoices: IInvoice[]) => {
+      if (invoices.length === 0) return;
+      setPrinting(true);
+      const response = await post<IMailTextsResponse>({
+        iType: 'MAIL_TEXTS',
+        type,
+        invoiceIds: invoices.map(i => i.invoiceId),
+        payment
       });
-      if (!response) return;
-      replaceInvoices(response.invoices);
-      modal.info({
-        title: t('invoices.RemindersResult'),
-        width: 600,
+      if (response) {
+        try {
+          await getInvoiceLettersPdf(
+            clubModel.corsProxy ?? '',
+            clubModel.logo.url,
+            clubModel.clubInfo.name || clubModel.title,
+            clubModel.clubInfo,
+            clubModel.invoice,
+            t('invoices.InvoiceFee'),
+            invoices,
+            response.mails,
+            t(`invoices.PrintFileName${type}`, { date: new Date().toISOString().substring(0, 10) })
+          );
+        } catch (e) {
+          message.error(t('invoices.PdfFailed', { error: errorText(e), interpolation: { escapeValue: false } }));
+        }
+      }
+      setPrinting(false);
+    },
+    [clubModel, payment, post, t]
+  );
+
+  /** Who got the mail, and the invoices without email address with a button that prints them */
+  const showMailResult = useCallback(
+    (type: InvoiceMailType, sent: IMailSent[], noEmail: IInvoice[]) => {
+      const dialog = modal.info({
+        title: t(`invoices.MailResult${type}`),
+        width: 640,
         content: (
-          <ul style={{ paddingInlineStart: 20 }}>
-            {response.reminders.map(r => (
-              <li key={r.invoiceId}>
-                {r.sentTo.length > 0 ? (
-                  t('invoices.ReminderSent', {
-                    name: r.recipientName,
-                    emails: r.sentTo.join(', '),
-                    interpolation: { escapeValue: false }
-                  })
-                ) : (
-                  <Typography.Text type="warning">
-                    {t('invoices.ReminderNoEmail', { name: r.recipientName, interpolation: { escapeValue: false } })}
-                  </Typography.Text>
-                )}
-              </li>
-            ))}
-          </ul>
+          <>
+            <ul style={{ paddingInlineStart: 20 }}>
+              {sent.map(r => (
+                <li key={r.invoiceId}>
+                  {r.sentTo.length > 0 ? (
+                    t('invoices.ReminderSent', {
+                      name: r.recipientName,
+                      emails: r.sentTo.join(', '),
+                      interpolation: { escapeValue: false }
+                    })
+                  ) : (
+                    <Typography.Text type="warning">
+                      {t('invoices.MailNotSent', { name: r.recipientName, interpolation: { escapeValue: false } })}
+                    </Typography.Text>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {noEmail.length > 0 ? (
+              <Alert
+                showIcon
+                type="warning"
+                title={t('invoices.PrintNoEmail', {
+                  count: noEmail.length,
+                  names: noEmail.map(i => i.recipientName).join(', '),
+                  interpolation: { escapeValue: false }
+                })}
+                action={
+                  <Button
+                    size="small"
+                    icon={<PrinterOutlined />}
+                    onClick={() => {
+                      dialog.destroy();
+                      printLetters(type, noEmail);
+                    }}
+                  >
+                    {t('invoices.Print')}
+                  </Button>
+                }
+              />
+            ) : null}
+          </>
         )
       });
     },
-    [modal, post, replaceInvoices, t]
+    [modal, printLetters, t]
   );
 
-  /** Reminds the unpaid invoices that have an email address, and tells when some of them have none */
-  const confirmRemind = useCallback(
-    (unpaid: IInvoice[]) => {
-      const remindable = canRemind(unpaid);
+  const onMail = useCallback(
+    async (type: InvoiceMailType, invoices: IInvoice[], noEmail: IInvoice[]) => {
+      let sent: IMailSent[] = [];
+      if (invoices.length > 0) {
+        const invoiceIds = invoices.map(i => i.invoiceId);
+        if (type === 'REMINDER') {
+          const response = await post<IReminderResponse>({ iType: 'REMIND', invoiceIds, payment });
+          if (!response) return;
+          replaceInvoices(response.invoices);
+          sent = response.reminders;
+        } else {
+          const response = await post<ISendInvoicesResponse>({ iType: 'SEND_INVOICES', invoiceIds, payment });
+          if (!response) return;
+          replaceInvoices(response.invoices);
+          sent = response.sent;
+        }
+      }
+      showMailResult(type, sent, noEmail);
+    },
+    [payment, post, replaceInvoices, showMailResult]
+  );
+
+  /**
+   * Emails the invoice or a reminder for the unpaid invoices that have an email address, the ones without are printed
+   * afterwards (a button in the result)
+   */
+  const confirmMail = useCallback(
+    (type: InvoiceMailType, unpaid: IInvoice[]) => {
+      const mailable = canRemind(unpaid);
+      const noEmail = toPrint(unpaid);
+      const skipped = unpaid.length - mailable.length - noEmail.length;
+      // Nothing to email, only to print
+      if (mailable.length === 0) {
+        printLetters(type, noEmail);
+        return;
+      }
       modal.confirm({
-        title: t('invoices.SendRemindersConfirm', { count: remindable.length }),
-        content:
-          remindable.length < unpaid.length ? (
-            <Typography.Text type="warning">
-              {t('invoices.RemindersOnlySome', { count: remindable.length, total: unpaid.length })}
-            </Typography.Text>
-          ) : undefined,
-        onOk: () => onRemind(remindable)
+        title:
+          type === 'REMINDER'
+            ? t('invoices.SendRemindersConfirm', { count: mailable.length })
+            : t('invoices.SendInvoicesConfirm', { count: mailable.length }),
+        content: (
+          <>
+            {type === 'INVOICE' && unpaid.some(i => i.emailSentDate) ? (
+              <Typography.Paragraph type="warning">
+                {t('invoices.SendInvoicesAgain', { count: unpaid.filter(i => i.emailSentDate).length })}
+              </Typography.Paragraph>
+            ) : null}
+            {noEmail.length > 0 ? (
+              <Typography.Paragraph>{t('invoices.MailNoEmailPrint', { count: noEmail.length })}</Typography.Paragraph>
+            ) : null}
+            {skipped > 0 ? (
+              <Typography.Paragraph type="secondary">
+                {t('invoices.MailSkippedHandled', { count: skipped })}
+              </Typography.Paragraph>
+            ) : null}
+          </>
+        ),
+        onOk: () => onMail(type, mailable, noEmail)
       });
     },
-    [modal, onRemind, t]
+    [modal, onMail, printLetters, t]
   );
 
   /** "Påminn (2)" or "Påminn (2 av 3)" when some of the unpaid have no email address */
@@ -283,6 +409,20 @@ const InvoiceOverview = observer(() => {
     canRemind(unpaid).length < unpaid.length
       ? t('invoices.SendRemindersOf', { count: canRemind(unpaid).length, total: unpaid.length })
       : t('invoices.SendReminders', { count: unpaid.length });
+
+  const sendText = (unpaid: IInvoice[]) =>
+    canRemind(unpaid).length < unpaid.length
+      ? t('invoices.SendInvoicesOf', { count: canRemind(unpaid).length, total: unpaid.length })
+      : t('invoices.SendInvoices', { count: unpaid.length });
+
+  /** Prints the invoices or the reminders (the letter and the invoice) of the unpaid ones */
+  const printMenu = (unpaid: IInvoice[]) => ({
+    items: (['INVOICE', 'REMINDER'] as InvoiceMailType[]).map(type => ({
+      key: type,
+      label: t(`invoices.Print${type}`, { count: unpaid.length })
+    })),
+    onClick: ({ key }: { key: string }) => printLetters(key as InvoiceMailType, unpaid)
+  });
 
   const onDeleteInvoices = useCallback(
     async (invoices: IInvoice[]) => {
@@ -332,9 +472,26 @@ const InvoiceOverview = observer(() => {
         ) : (
           buttonSpacer
         )}
-        {canRemind(unpaid).length > 0 ? (
+        {canRemind(unpaid).length > 0 || toPrint(unpaid).length > 0 ? (
+          <Tooltip title={sendText(unpaid)}>
+            <Button
+              size="small"
+              type="primary"
+              icon={<SendOutlined />}
+              onClick={() => confirmMail('INVOICE', unpaid)}
+            />
+          </Tooltip>
+        ) : (
+          buttonSpacer
+        )}
+        {canRemind(unpaid).length > 0 || toPrint(unpaid).length > 0 ? (
           <Tooltip title={remindText(unpaid)}>
-            <Button size="small" type="primary" icon={<MailOutlined />} onClick={() => confirmRemind(unpaid)} />
+            <Button
+              size="small"
+              type="primary"
+              icon={<MailOutlined />}
+              onClick={() => confirmMail('REMINDER', unpaid)}
+            />
           </Tooltip>
         ) : (
           buttonSpacer
@@ -373,11 +530,28 @@ const InvoiceOverview = observer(() => {
             buttonSpacer
           )}
           {canRemind([invoice]).length > 0 ? (
-            <Tooltip title={t('invoices.SendReminder')}>
-              <Button size="small" icon={<MailOutlined />} onClick={() => confirmRemind([invoice])} />
-            </Tooltip>
+            <>
+              <Tooltip title={invoice.emailSentDate ? t('invoices.SendInvoiceAgain') : t('invoices.SendInvoice')}>
+                <Button size="small" icon={<SendOutlined />} onClick={() => confirmMail('INVOICE', [invoice])} />
+              </Tooltip>
+              <Tooltip title={t('invoices.SendReminder')}>
+                <Button size="small" icon={<MailOutlined />} onClick={() => confirmMail('REMINDER', [invoice])} />
+              </Tooltip>
+            </>
+          ) : toPrint([invoice]).length > 0 ? (
+            <>
+              {buttonSpacer}
+              <Dropdown menu={printMenu([invoice])} trigger={['click']}>
+                <Tooltip title={t('invoices.PrintNoEmailOne')}>
+                  <Button size="small" icon={<PrinterOutlined />} loading={printing} />
+                </Tooltip>
+              </Dropdown>
+            </>
           ) : (
-            buttonSpacer
+            <>
+              {buttonSpacer}
+              {buttonSpacer}
+            </>
           )}
           <Popconfirm
             title={t('invoices.DeleteInvoiceConfirm', {
@@ -414,6 +588,18 @@ const InvoiceOverview = observer(() => {
 
   const reminderText = (invoice: IInvoice) =>
     invoice.reminders > 0 ? `${invoice.reminders} (${invoice.lastReminderDate?.substring(0, 10)})` : null;
+
+  /** When the invoice was emailed, the reminders, and without email address that it is printed */
+  const mailsText = (invoice: IInvoice) => (
+    <>
+      {invoice.emailSentDate ? (
+        <div>{t('invoices.EmailSentOn', { date: invoice.emailSentDate.substring(0, 10) })}</div>
+      ) : null}
+      {invoice.reminders > 0 ? <div>{`${t('invoices.Reminders')} ${reminderText(invoice)}`}</div> : null}
+      {lacksEmail(invoice) ? <NoEmailTag t={t} /> : null}
+    </>
+  );
+  const hasMails = (invoice: IInvoice) => !!invoice.emailSentDate || invoice.reminders > 0 || lacksEmail(invoice);
 
   const leftText = (invoice: IInvoice) =>
     invoiceLeft(invoice) > 0 ? (
@@ -473,13 +659,13 @@ const InvoiceOverview = observer(() => {
       render: (_, i) => leftText(i)
     },
     { title: t('invoices.Status'), key: 'status', render: (_, i) => <InvoiceStatusTag invoice={i} t={t} /> },
-    ...(batch.shownInvoices.some(i => i.reminders > 0)
+    ...(batch.shownInvoices.some(hasMails)
       ? [
           {
-            title: t('invoices.Reminders'),
-            key: 'reminders',
+            title: t('invoices.Mails'),
+            key: 'mails',
             className: 'table-cell-nowrap',
-            render: (_: unknown, i: IInvoice) => reminderText(i)
+            render: (_: unknown, i: IInvoice) => mailsText(i)
           }
         ]
       : []),
@@ -664,16 +850,27 @@ const InvoiceOverview = observer(() => {
                         {invoiceLeft(invoice) > 0 ? leftText(invoice) : formatMoney(invoice.total)}
                       </span>
                     </CardRow>
-                    {invoice.paidAmount > 0 || invoice.reminders > 0 ? (
+                    {invoice.paidAmount > 0 || invoice.reminders > 0 || invoice.emailSentDate ? (
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        {invoice.paidAmount > 0
-                          ? `${t('invoices.PaidAmount')} ${formatMoney(invoice.paidAmount)}${
-                              invoice.paidDate ? ` (${invoice.paidDate.substring(0, 10)})` : ''
-                            }`
-                          : ''}
-                        {invoice.paidAmount > 0 && invoice.reminders > 0 ? ' · ' : ''}
-                        {invoice.reminders > 0 ? `${t('invoices.Reminders')} ${reminderText(invoice)}` : ''}
+                        {[
+                          invoice.paidAmount > 0
+                            ? `${t('invoices.PaidAmount')} ${formatMoney(invoice.paidAmount)}${
+                                invoice.paidDate ? ` (${invoice.paidDate.substring(0, 10)})` : ''
+                              }`
+                            : '',
+                          invoice.emailSentDate
+                            ? t('invoices.EmailSentOn', { date: invoice.emailSentDate.substring(0, 10) })
+                            : '',
+                          invoice.reminders > 0 ? `${t('invoices.Reminders')} ${reminderText(invoice)}` : ''
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </Typography.Text>
+                    ) : null}
+                    {lacksEmail(invoice) ? (
+                      <span>
+                        <NoEmailTag t={t} />
+                      </span>
                     ) : null}
                   </InvoiceItem>
                 ))}
@@ -708,10 +905,20 @@ const InvoiceOverview = observer(() => {
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setShowCreate(true)}>
           {t('invoices.NewInvoice')}
         </Button>
+        {canVerify ? (
+          <>
+            <Button icon={<ImportOutlined />} onClick={() => setShowImport(true)}>
+              {t('invoices.ImportPaymentsButton')}
+            </Button>
+            <Button icon={<FileTextOutlined />} onClick={() => setShowTemplates(true)}>
+              {t('invoices.MailTemplates')}
+            </Button>
+          </>
+        ) : null}
         <Input.Search
           allowClear
           placeholder={t('invoices.Search')}
-          style={{ width: 300 }}
+          style={{ width: 340 }}
           onChange={e => setSearch(e.target.value)}
         />
         <Select<InvoiceFilterStatus[]>
@@ -745,10 +952,22 @@ const InvoiceOverview = observer(() => {
                 {t('invoices.ChangeAmount')}
               </Button>
             ) : null}
-            {selectedRemindable.length > 0 ? (
-              <Button icon={<MailOutlined />} onClick={() => confirmRemind(selectedUnpaid)}>
-                {remindText(selectedUnpaid)}
-              </Button>
+            {selectedRemindable.length > 0 || toPrint(selectedUnpaid).length > 0 ? (
+              <>
+                <Button icon={<SendOutlined />} onClick={() => confirmMail('INVOICE', selectedUnpaid)}>
+                  {sendText(selectedUnpaid)}
+                </Button>
+                <Button icon={<MailOutlined />} onClick={() => confirmMail('REMINDER', selectedUnpaid)}>
+                  {remindText(selectedUnpaid)}
+                </Button>
+              </>
+            ) : null}
+            {selectedUnpaid.length > 0 ? (
+              <Dropdown menu={printMenu(selectedUnpaid)} trigger={['click']}>
+                <Button icon={<PrinterOutlined />} loading={printing}>
+                  {t('invoices.Print')}
+                </Button>
+              </Dropdown>
             ) : null}
             <Button onClick={() => setSelectedIds([])}>{t('invoices.SelectNone')}</Button>
           </>
@@ -805,6 +1024,21 @@ const InvoiceOverview = observer(() => {
             setShowCreate(false);
             if (created) load();
           }}
+        />
+      ) : null}
+      {showImport && invoicesUrl ? (
+        <ImportPaymentsModal
+          invoices={allInvoices}
+          invoicesUrl={invoicesUrl}
+          onSaved={replaceInvoices}
+          onClose={() => setShowImport(false)}
+        />
+      ) : null}
+      {showTemplates && invoicesUrl ? (
+        <MailTemplatesModal
+          invoicesUrl={invoicesUrl}
+          invoices={allInvoices.filter(i => !isClosed(i))}
+          onClose={() => setShowTemplates(false)}
         />
       ) : null}
       {historyInvoice ? (

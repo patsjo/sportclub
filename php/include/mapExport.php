@@ -5475,7 +5475,7 @@ function mapExportItemTitle($iItem)
   {
     $all = implode(', ', array_column($iItem['tracks'], 'name'));
     $names = mapExportText($all, 100);
-    $what = 'Karta med spår (' . $names . ($names != mapExportText($all, 10000) ? '…' : '') . ')';
+    $what = 'Spårkarta (' . $names . ($names != mapExportText($all, 10000) ? '…' : '') . ')';
   }
   // A relay course: the teams and the legs, a map (one print) of each team on each leg
   $relay = isset($p['relayMaps']) && is_array($p['relayMaps']) && count($p['relayMaps']) > 0;
@@ -5502,7 +5502,7 @@ function mapExportOrderTitle($iOrder)
   foreach ($iOrder['items'] as $item)
   {
     $p = $item['parameters'];
-    $names[] = (is_null($item['course']) ? (empty($item['tracks']) ? 'Karta' : 'Karta med spår') : $item['course']['name']) . ' ' .
+    $names[] = (is_null($item['course']) ? (empty($item['tracks']) ? 'Karta' : 'Spårkarta') : $item['course']['name']) . ' ' .
                $p['paper'] . ' 1:' . mapExportThousands($p['scale']);
   }
   return mapExportText(count($iOrder['items']) . ' kartor: ' . implode(', ', $names), 255);
@@ -6243,6 +6243,8 @@ function mapExportPackageFromRow($iRow)
     'prices' => mapExportValidPrices(json_decode($iRow['PRICES'])),
     'active' => intval($iRow['ACTIVE']) == 1,
     'sortOrder' => intval($iRow['SORT_ORDER']),
+    // The group in the shop, a training package without the column (see mapExportHasPackageGroupColumn)
+    'group' => mapExportValidPackageGroup(isset($iRow['PACKAGE_GROUP']) ? $iRow['PACKAGE_GROUP'] : null),
     // Printed by the club (see mapExportHasPrintColumns)
     'print' => mapExportValidPrint(array('price' => isset($iRow['PRINT_PRICE']) ? $iRow['PRINT_PRICE'] : null,
                                          'days' => isset($iRow['PRINT_DAYS']) ? $iRow['PRINT_DAYS'] : 7,
@@ -6587,6 +6589,24 @@ function mapExportMyOrdersWhere($iUserId, $iOAuthId)
 }
 
 // Has the database the columns of the printed maps (the last part of sportclub_patch_2.8.sql)
+// The groups of the packages in the shop: training packages and older ranking events
+function mapExportValidPackageGroup($iGroup)
+{
+  return is_string($iGroup) && in_array($iGroup, array('TRAINING', 'OLD_EVENT'), true) ? $iGroup : 'TRAINING';
+}
+
+// MAP_PACKAGES.PACKAGE_GROUP, the last part of sportclub_patch_2.8.sql
+function mapExportHasPackageGroupColumn()
+{
+  static $has = null;
+  if (is_null($has))
+  {
+    $result = \db\mysql_query("SHOW COLUMNS FROM MAP_PACKAGES LIKE 'PACKAGE_GROUP'");
+    $has = $result !== false && \db\mysql_num_rows($result) > 0;
+  }
+  return $has;
+}
+
 function mapExportHasPrintColumns()
 {
   static $has = null;

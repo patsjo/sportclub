@@ -65,7 +65,8 @@
 //#   SAVE_PRICES     prices (the map without a course)      #
 //#   SAVE_PACKAGE    packageId (0 = new), title,            #
 //#                   description, scale, circleMm, prices,  #
-//#                   active, sortOrder                      #
+//#                   active, sortOrder, group (TRAINING or  #
+//#                   OLD_EVENT, the heading in the shop)    #
 //#   DELETE_PACKAGE  packageId (hidden when it is bought)   #
 //#   SAVE_XML_COURSES packageId, courses (name, difficulty, #
 //#                   length, climb, controls)               #
@@ -1473,6 +1474,17 @@ switch ($input->iType)
                       mxSql(mapExportLayerId(isset($input->layerId) ? $input->layerId : null)), $scale, number_format($circleMm, 2, '.', ''),
                       mxSql(json_encode(mapExportValidPrices(isset($input->prices) ? $input->prices : null))),
                       isset($input->active) && $input->active ? 1 : 0, mxInt($input, 'sortOrder'));
+    // The group in the shop, without the column (an older database) every package is a training package
+    $group = mapExportValidPackageGroup(isset($input->group) ? $input->group : null);
+    if (mapExportHasPackageGroupColumn())
+    {
+      $values .= sprintf(", PACKAGE_GROUP = %s", mxSql($group));
+    }
+    elseif ($group != 'TRAINING')
+    {
+      trigger_error('Gruppen kan inte sparas, kör sista delen av mysql/patches/sportclub_patch_2.8.sql (PACKAGE_GROUP). ' .
+                    'Utan den är alla paket träningspaket.', E_USER_ERROR);
+    }
     // Printed by the club: the price per runner (null = not printed), the days before and the responsible
     if (mapExportHasPrintColumns())
     {

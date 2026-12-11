@@ -61,6 +61,7 @@ import {
   MapPaper,
   mapPapers,
   MapDelivery,
+  mapPackageGroups,
   MapPaymentMethod,
   mapQualities,
   MapQuality
@@ -979,27 +980,41 @@ const BuyMap = observer(() => {
               </ProductCard>
             </Col>
           ) : null}
-          {config.packages.map(p => (
-            <Col key={p.packageId} xs={24} sm={12} lg={8}>
-              <ProductCard
-                $selected={packageId === p.packageId}
-                title={p.title}
-                extra={<Tag>{t('mapExport.TrainingPackage')}</Tag>}
-                onClick={() => chooseProduct(p.packageId)}
-              >
-                {p.description ? <Typography.Text>{p.description}</Typography.Text> : null}
-                <Typography.Text type="secondary">
-                  {t('mapExport.Courses', { count: p.courses.length })} · {formatScales(packageScales(p))}
-                </Typography.Text>
-                {p.years ? yearsLines([{ text: yearsText(p.years) }]) : null}
-                <CardFooter>
-                  <Typography.Text strong>{priceText(p.prices)}</Typography.Text>
-                  {chooseButton}
-                </CardFooter>
-              </ProductCard>
-            </Col>
-          ))}
         </Row>
+        {/* The packages under a heading per group: training packages and older ranking events */}
+        {mapPackageGroups.map(group => {
+          const groupPackages = config.packages.filter(p => (p.group ?? 'TRAINING') === group);
+          if (groupPackages.length === 0) return null;
+          return (
+            <div key={group}>
+              <Typography.Title level={5} style={{ marginTop: 16 }}>
+                {t(`mapExport.PackageGroup${group}`)}
+              </Typography.Title>
+              <Row gutter={[12, 12]}>
+                {groupPackages.map(p => (
+                  <Col key={p.packageId} xs={24} sm={12} lg={8}>
+                    <ProductCard
+                      $selected={packageId === p.packageId}
+                      title={p.title}
+                      extra={<Tag>{t(`mapExport.PackageTag${group}`)}</Tag>}
+                      onClick={() => chooseProduct(p.packageId)}
+                    >
+                      {p.description ? <Typography.Text>{p.description}</Typography.Text> : null}
+                      <Typography.Text type="secondary">
+                        {t('mapExport.Courses', { count: p.courses.length })} · {formatScales(packageScales(p))}
+                      </Typography.Text>
+                      {p.years ? yearsLines([{ text: yearsText(p.years) }]) : null}
+                      <CardFooter>
+                        <Typography.Text strong>{priceText(p.prices)}</Typography.Text>
+                        {chooseButton}
+                      </CardFooter>
+                    </ProductCard>
+                  </Col>
+                ))}
+              </Row>
+            </div>
+          );
+        })}
       </ProductCards>
       {purchases.length > 0 || (myMapsError && myMapsError.loginKey === loginKey) ? (
         <>

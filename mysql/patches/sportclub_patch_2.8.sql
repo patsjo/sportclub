@@ -281,3 +281,41 @@ CREATE TABLE IF NOT EXISTS MAP_ORDER_HISTORY
     CONSTRAINT FK_MAP_ORDER_HISTORY_ORDER FOREIGN KEY (ORDER_ID)
     REFERENCES MAP_ORDERS(ORDER_ID) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ##########################################################
+-- # The group of a package in the shop (PACKAGE_GROUP:     #
+-- # TRAINING = training packages, OLD_EVENT = older        #
+-- # ranking events). When the patch was run before this    #
+-- # was added, run only this part.                         #
+-- ##########################################################
+
+ALTER TABLE MAP_PACKAGES
+    ADD COLUMN PACKAGE_GROUP VARCHAR(16) NOT NULL DEFAULT 'TRAINING' AFTER PRINT_EMAIL;
+
+-- ##########################################################
+-- # The payers outside the family, found when the payments #
+-- # of the invoices are registered from an export of the   #
+-- # accounting system (INVOICE_PAYERS, see                 #
+-- # invoiceTables.sql, the export itself isn't saved), and #
+-- # when the invoice was emailed (EMAIL_SENT_DATE). When   #
+-- # the patch was run before this was added, run only this #
+-- # part.                                                  #
+-- ##########################################################
+
+ALTER TABLE INVOICES
+    ADD COLUMN EMAIL_SENT_DATE DATETIME DEFAULT NULL AFTER LAST_REMINDER_DATE;
+
+-- INVOICE_PAYERS: someone outside the family who pays for the recipient (a user, a competitor or a family), e.g. a
+-- grandparent. Saved when such a payment is registered, the payments of the name match the recipient next time.
+CREATE TABLE IF NOT EXISTS INVOICE_PAYERS
+(
+    PAYER_ID INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    PAYER_NAME VARCHAR(128) NOT NULL,
+    USER_ID INT UNSIGNED DEFAULT NULL,
+    COMPETITOR_ID INT UNSIGNED DEFAULT NULL,
+    FAMILY_ID INT UNSIGNED DEFAULT NULL,
+    CRE_BY_USER_ID INT UNSIGNED NOT NULL,
+    CRE_DATE DATETIME NOT NULL,
+    PRIMARY KEY (PAYER_ID),
+    INDEX IDX_INVOICE_PAYERS_NAME (PAYER_NAME)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

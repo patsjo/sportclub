@@ -117,17 +117,26 @@ function invoiceMoney($iValue)
   return round(floatval($iValue), 2);
 }
 
-// The status from what is paid, a cancelled or refunded invoice is owed nothing
+// Öresavrundning: at most this much left or paid too much is paid (the same as INVOICE_ROUNDING in ImportPaymentsModal.tsx).
+// A function, not a global, the file may be included inside a function.
+function invoiceRounding()
+{
+  return 0.5;
+}
+
+// The status from what is paid, a cancelled or refunded invoice is owed nothing. At most 0,50 kr left or too much
+// (öresavrundning) is paid, when something is paid.
 function invoiceStatusFromPaid($iStatus, $iTotal, $iPaidAmount)
 {
   $closed = $iStatus == 'CANCELLED' || $iStatus == 'REFUNDED';
   $owed = $closed ? 0 : invoiceMoney($iTotal);
   $paid = invoiceMoney($iPaidAmount);
-  if ($paid > $owed)
+  $rounding = !$closed && $paid > 0 ? invoiceRounding() : 0;
+  if ($paid > $owed + $rounding + 0.005)
   {
     return 'OVERPAID';
   }
-  if (!$closed && $paid >= $owed)
+  if (!$closed && $paid >= $owed - $rounding - 0.005)
   {
     return 'PAID';
   }
@@ -534,36 +543,240 @@ function encodeMailHeader($iText)
   return '=?UTF-8?B?' . base64_encode($iText) . '?=';
 }
 
-// Sends a reminder of the invoice, returns the addresses it was sent to
-function sendInvoiceReminder($iInvoice)
+// ##########################################################
+// # The emails of the invoices: the invoice and the        #
+// # reminder, from templates saved by the economy          #
+// # responsible (CLUB_SETTINGS INVOICE_MAIL_TEMPLATES) or  #
+// # the defaults below (the template of the treasurer of   #
+// # OK Orion). {fält} is replaced, a line with an empty    #
+// # field is removed (e.g. "IBAN: {iban}" without IBAN).   #
+// ##########################################################
+
+function invoiceMailTypes()
+{
+  return array('INVOICE', 'REMINDER');
+}
+
+function invoiceMailSettingKey()
+{
+  return 'INVOICE_MAIL_TEMPLATES';
+}
+
+// The fields, Swedish => English (both work in a template)
+function invoiceMailFieldNames()
+{
+  return array('namn' => 'name', 'rubrik' => 'title', 'meddelande' => 'message', 'fakturanr' => 'invoiceno',
+               'fakturadatum' => 'invoicedate', 'förfallodatum' => 'duedate', 'period' => 'period', 'belopp' => 'amount',
+               'totalt' => 'total', 'betalt' => 'paid', 'mottagare' => 'payee', 'kontotyp' => 'accounttype',
+               'konto' => 'account', 'swish' => 'swish', 'iban' => 'iban', 'bic' => 'bic', 'bank' => 'bank',
+               'länk' => 'link', 'specifikation' => 'specification', 'avsändare' => 'sender', 'epost' => 'email');
+}
+
+// The default templates (subject and body) of the invoice and the reminder
+function invoiceMailDefaults()
+{
+  $payment = "Belopp att betala: {belopp}\n" .
+             "Betalt hittills: {betalt} av {totalt}\n" .
+             "\n" .
+             "Mottagare: {mottagare}\n" .
+             "{kontotyp}: {konto}\n" .
+             "Swish: {swish}\n" .
+             "IBAN: {iban}\n" .
+             "BIC/SWIFT: {bic}\n" .
+             "Förfallodatum: Betala snarast, dock senast {förfallodatum}\n" .
+             "Meddelande på inbetalningen: {meddelande}\n" .
+             "\n" .
+             "Under Mina fakturor finns specifikationen, där kan du också betala med Swish: {länk}\n" .
+             "\n" .
+             "Tänk på att Tävlingsavgifter kan användas för ansökan om Friskvårdsbidrag hos din arbetsgivare.\n" .
+             "\n" .
+             "{avsändare}\n" .
+             "Kassör {mottagare}\n" .
+             "{epost}\n";
+  $invoice = "Här kommer faktura på {rubrik}.\n" .
+             "Perioden är {period}.\n" .
+             "\n";
+  $defaults = array();
+  $defaults['INVOICE'] = array('subject' => '{mottagare} - {rubrik}', 'body' => "Hej!\n\n" . $invoice . $payment);
+  $defaults['REMINDER'] = array('subject' => 'PÅMINNELSE - {mottagare} - {rubrik}',
+                                'body' => "Hej!\n\n" .
+                                          "Denna faktura är vad vi kan se fortfarande obetald (helt eller delvis).\n" .
+                                          "Har du redan betalt kan du bortse från påminnelsen.\n\n" .
+                                          "===================================================\n\n" .
+                                          $invoice . $payment);
+  return $defaults;
+}
+
+function invoiceMailSettingsExist()
+{
+  return !is_null(sqlFirstRow("SHOW TABLES LIKE 'CLUB_SETTINGS'"));
+}
+
+// The templates of the invoice and the reminder: the saved one, or the default (isDefault)
+function invoiceMailTemplates()
+{
+  $defaults = invoiceMailDefaults();
+  $saved = null;
+  if (invoiceMailSettingsExist())
+  {
+    $row = sqlFirstRow(sprintf("SELECT SETTING_VALUE FROM CLUB_SETTINGS WHERE SETTING_KEY = '%s'", invoiceMailSettingKey()));
+    $saved = is_null($row) ? null : json_decode($row['SETTING_VALUE'], true);
+  }
+  $templates = array();
+  foreach (invoiceMailTypes() as $type)
+  {
+    $template = is_array($saved) && isset($saved[$type]['subject']) && isset($saved[$type]['body']) &&
+                is_string($saved[$type]['subject']) && is_string($saved[$type]['body']) ? $saved[$type] : null;
+    $templates[$type] = array('subject' => is_null($template) ? $defaults[$type]['subject'] : $template['subject'],
+                              'body' => is_null($template) ? $defaults[$type]['body'] : $template['body'],
+                              'isDefault' => is_null($template));
+  }
+  return $templates;
+}
+
+// The templates to save, a null template is the default again (nothing saved when all are the default)
+function saveInvoiceMailTemplates($iTemplates, $iUserId)
+{
+  if (!invoiceMailSettingsExist())
+  {
+    trigger_error('Databasen saknar tabellen CLUB_SETTINGS, kör sportclub_patch_2.7.sql.', E_USER_ERROR);
+  }
+  if (count($iTemplates) == 0)
+  {
+    sqlQueryOrError(sprintf("DELETE FROM CLUB_SETTINGS WHERE SETTING_KEY = '%s'", invoiceMailSettingKey()));
+    return;
+  }
+  sqlQueryOrError(sprintf("INSERT INTO CLUB_SETTINGS (SETTING_KEY, SETTING_VALUE, MOD_BY_USER_ID, MOD_DATE) VALUES ('%s', '%s', %d, NOW()) " .
+                          "ON DUPLICATE KEY UPDATE SETTING_VALUE = VALUES(SETTING_VALUE), MOD_BY_USER_ID = VALUES(MOD_BY_USER_ID), MOD_DATE = VALUES(MOD_DATE)",
+                          invoiceMailSettingKey(),
+                          \db\mysql_real_escape_string(json_encode($iTemplates)),
+                          intval($iUserId)));
+}
+
+function invoiceMailMoney($iValue)
+{
+  return number_format(invoiceMoney($iValue), 2, ',', ' ') . ' kr';
+}
+
+// The values of the fields for the invoice (a row of INVOICES with the batch: TITLE, INVOICE_DATE, DUE_DATE,
+// PERIOD_FROM, PERIOD_TO). $iPayment: payee, accountType, account, iban, bic, bankName and swishNumber (the account
+// of the club, from the web page), $iSender the name of who sends. An empty value removes its line.
+function invoiceMailFields($iInvoice, $iPayment, $iSender)
+{
+  $total = invoiceMoney(invoiceMoney($iInvoice['AMOUNT']) + invoiceMoney($iInvoice['INVOICE_FEE']));
+  $paid = invoiceMoney($iInvoice['PAID_AMOUNT']);
+  $payment = function ($iName) use ($iPayment)
+  {
+    return is_object($iPayment) && isset($iPayment->$iName) && is_string($iPayment->$iName) ? trim($iPayment->$iName) : '';
+  };
+  $specification = array();
+  $result = sqlQueryOrError(sprintf("SELECT DESCRIPTION, AMOUNT FROM INVOICE_ROWS WHERE INVOICE_ID = %d ORDER BY SORT_ORDER, ROW_ID", $iInvoice['INVOICE_ID']));
+  while ($row = \db\mysql_fetch_assoc($result))
+  {
+    array_push($specification, '  ' . $row['DESCRIPTION'] . ': ' . invoiceMailMoney($row['AMOUNT']));
+  }
+  \db\mysql_free_result($result);
+  $account = $payment('account');
+  return array(
+    'namn' => $iInvoice['RECIPIENT_NAME'],
+    'rubrik' => $iInvoice['TITLE'],
+    'meddelande' => $iInvoice['MESSAGE'],
+    'fakturanr' => strval($iInvoice['INVOICE_ID']),
+    'fakturadatum' => substr($iInvoice['INVOICE_DATE'], 0, 10),
+    'förfallodatum' => substr($iInvoice['DUE_DATE'], 0, 10),
+    'period' => isset($iInvoice['PERIOD_FROM']) && !is_null($iInvoice['PERIOD_FROM']) && !is_null($iInvoice['PERIOD_TO']) ?
+                substr($iInvoice['PERIOD_FROM'], 0, 10) . ' - ' . substr($iInvoice['PERIOD_TO'], 0, 10) : '',
+    'belopp' => invoiceMailMoney(max(0, $total - $paid)),
+    'totalt' => invoiceMailMoney($total),
+    'betalt' => $paid > 0 ? invoiceMailMoney($paid) : '',
+    'mottagare' => $payment('payee'),
+    'kontotyp' => $account == '' ? '' : ($payment('accountType') != '' ? $payment('accountType') : 'Bankgiro'),
+    'konto' => $account,
+    'swish' => $payment('swishNumber'),
+    'iban' => $payment('iban'),
+    'bic' => $payment('bic'),
+    'bank' => $payment('bankName'),
+    'länk' => invoiceSetting('GetInvoiceWebUrl'),
+    'specifikation' => count($specification) > 0 ? "\n" . implode("\n", $specification) : '',
+    'avsändare' => trim($iSender),
+    'epost' => invoiceMailAddress(invoiceSetting('GetInvoiceEmailFrom')));
+}
+
+// The address of "Club <ekonomi@hostname.com>"
+function invoiceMailAddress($iFrom)
+{
+  return preg_match('/<([^<>]+)>/', $iFrom, $match) ? trim($match[1]) : trim($iFrom);
+}
+
+// The text with the fields replaced ({namn} or {name}, any case). A line with a field that is empty is removed, an
+// unknown field is kept as it is.
+function renderInvoiceMail($iTemplate, $iFields)
+{
+  $names = invoiceMailFieldNames();
+  $byName = array();
+  foreach ($names as $sv => $en)
+  {
+    $byName[$sv] = $sv;
+    $byName[$en] = $sv;
+  }
+  $lower = function ($iValue)
+  {
+    return function_exists('mb_strtolower') ? mb_strtolower($iValue, 'UTF-8') : strtolower($iValue);
+  };
+  $lines = array();
+  foreach (preg_split('/\r\n|\r|\n/', $iTemplate) as $line)
+  {
+    $empty = false;
+    $text = preg_replace_callback('/\{([^{}\s]+)\}/u', function ($iMatch) use ($byName, $iFields, $lower, &$empty)
+    {
+      $name = $lower($iMatch[1]);
+      if (!isset($byName[$name]))
+      {
+        return $iMatch[0];
+      }
+      $value = isset($iFields[$byName[$name]]) ? strval($iFields[$byName[$name]]) : '';
+      if ($value == '')
+      {
+        $empty = true;
+      }
+      return $value;
+    }, $line);
+    if (!$empty)
+    {
+      array_push($lines, rtrim($text));
+    }
+  }
+  // At most one empty line in a row
+  return trim(preg_replace("/\n{3,}/", "\n\n", implode("\n", $lines)));
+}
+
+// The subject and the text of the mail of the invoice ($iType INVOICE or REMINDER), $iTemplate overrides the saved
+function invoiceMailText($iInvoice, $iType, $iPayment, $iSender, $iTemplate = null)
+{
+  $templates = invoiceMailTemplates();
+  $template = is_null($iTemplate) ? $templates[$iType] : $iTemplate;
+  $fields = invoiceMailFields($iInvoice, $iPayment, $iSender);
+  $mail = new stdClass();
+  $mail->subject = str_replace(array("\r", "\n"), ' ', renderInvoiceMail($template['subject'], $fields));
+  $mail->body = renderInvoiceMail($template['body'], $fields);
+  return $mail;
+}
+
+// Sends the invoice ($iType INVOICE) or a reminder (REMINDER) to the users of the invoice, returns the addresses it
+// was sent to
+function sendInvoiceMail($iInvoice, $iType, $iPayment, $iSender)
 {
   $from = invoiceSetting('GetInvoiceEmailFrom');
   if ($from == '')
   {
-    trigger_error('Avsändaren av påminnelser saknas, GetInvoiceEmailFrom() i swishKeys.php.', E_USER_ERROR);
+    trigger_error('Avsändaren av e-post saknas, GetInvoiceEmailFrom() i swishKeys.php.', E_USER_ERROR);
   }
   $emails = invoiceEmails($iInvoice['INVOICE_ID']);
   if (count($emails) == 0)
   {
     return $emails;
   }
-  $total = invoiceMoney($iInvoice['AMOUNT']) + invoiceMoney($iInvoice['INVOICE_FEE']);
-  $left = max(0, $total - invoiceMoney($iInvoice['PAID_AMOUNT']));
-  $webUrl = invoiceSetting('GetInvoiceWebUrl');
-  $subject = 'Påminnelse: ' . $iInvoice['TITLE'];
-  $text = "Hej!\r\n\r\n" .
-          "Vi har inte fått betalt för fakturan nedan.\r\n\r\n" .
-          $iInvoice['TITLE'] . "\r\n" .
-          "Meddelande: " . $iInvoice['MESSAGE'] . "\r\n" .
-          "Fakturanummer: " . $iInvoice['INVOICE_ID'] . "\r\n" .
-          "Förfallodatum: " . $iInvoice['DUE_DATE'] . "\r\n" .
-          (invoiceMoney($iInvoice['PAID_AMOUNT']) > 0
-            ? "Fakturans belopp: " . number_format($total, 2, ',', ' ') . " kr\r\n" .
-              "Betalt hittills: " . number_format(invoiceMoney($iInvoice['PAID_AMOUNT']), 2, ',', ' ') . " kr\r\n" .
-              "Kvar att betala: " . number_format($left, 2, ',', ' ') . " kr\r\n\r\n"
-            : "Att betala: " . number_format($left, 2, ',', ' ') . " kr\r\n\r\n") .
-          ($webUrl != '' ? "Logga in och betala med Swish under Mina fakturor: " . $webUrl . "\r\n\r\n" : '') .
-          "Har du redan betalt kan du bortse från påminnelsen.\r\n";
+  $mail = invoiceMailText($iInvoice, $iType, $iPayment, $iSender);
   $headers = "From: " . $from . "\r\n" .
              "MIME-Version: 1.0\r\n" .
              "Content-Type: text/plain; charset=UTF-8\r\n" .
@@ -571,11 +784,12 @@ function sendInvoiceReminder($iInvoice)
   $sent = array();
   foreach ($emails as $email)
   {
-    if (mail($email, encodeMailHeader($subject), $text, $headers))
+    if (mail($email, encodeMailHeader($mail->subject), str_replace("\n", "\r\n", $mail->body) . "\r\n", $headers))
     {
       array_push($sent, $email);
     }
   }
   return $sent;
 }
+
 ?>

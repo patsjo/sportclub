@@ -21,6 +21,9 @@
 //#   OVERVIEW          all invoices, grouped in batches     #
 //#   HISTORY           invoiceId                            #
 //#   RECIPIENTS        users and families                   #
+//#   MAIL_TEMPLATES    the templates of the invoice and the #
+//#                     reminder, the defaults and the       #
+//#                     fields                               #
 //#   CREATE            a batch with one invoice per         #
 //#                     recipient (amount and message of     #
 //#                     each)                                #
@@ -29,10 +32,31 @@
 //#                     comment                              #
 //#   SET_AMOUNT        invoiceIds, amount, comment: the new #
 //#                     amount (without the invoice fee)     #
-//#   REMIND            invoiceIds, emails a reminder        #
+//#   REMIND            invoiceIds, payment: emails a        #
+//#                     reminder (the template REMINDER)     #
+//#   SEND_INVOICES     invoiceIds, payment: emails the      #
+//#                     invoice (the template INVOICE)       #
+//#   SAVE_MAIL_TEMPLATES templates (INVOICE and REMINDER,   #
+//#                     subject and body, null = default)    #
+//#   MAIL_TEXTS        type, invoiceIds, payment, template  #
+//#                     (optional, not saved): the texts of  #
+//#                     the mails, for the preview and to    #
+//#                     print for members without email      #
 //#   DELETE_INVOICE    invoiceIds (or invoiceId), only when #
 //#                     nothing is paid. The batch is        #
 //#                     deleted with its last invoice.       #
+//#   PAYMENT_IMPORT_INFO the saved payers and the payments  #
+//#                     in the history of the invoices (the  #
+//#                     last three years)                    #
+//#   REGISTER_PAYMENTS source, payments (invoiceId, amount, #
+//#                     date, voucher, payer) and payers to  #
+//#                     save (payerName and the recipient):  #
+//#                     the payments found in an export of   #
+//#                     the accounting system. The export    #
+//#                     isn't saved, only the payments of    #
+//#                     the invoices (the history has the    #
+//#                     voucher, never registered twice).    #
+//#   DELETE_PAYER      payerId                              #
 //# -------------------------------------------------------- #
 //# Modification History:                                    #
 //# =====================                                    #
@@ -63,8 +87,9 @@ if (!is_object($input) || !isset($input->iType) || !is_string($input->iType))
 OpenDatabase();
 $isAdmin = ValidGroup($cADMIN_GROUP_ID);
 $isEconomy = ValidGroup($cECONOMY_GROUP_ID);
-$overviewTypes = array('OVERVIEW', 'HISTORY', 'RECIPIENTS', 'CREATE');
-$economyTypes = array('SET_STATUS', 'SET_AMOUNT', 'REMIND', 'DELETE_INVOICE');
+$overviewTypes = array('OVERVIEW', 'HISTORY', 'RECIPIENTS', 'CREATE', 'MAIL_TEMPLATES');
+$economyTypes = array('SET_STATUS', 'SET_AMOUNT', 'REMIND', 'DELETE_INVOICE', 'PAYMENT_IMPORT_INFO', 'REGISTER_PAYMENTS', 'DELETE_PAYER',
+                      'SEND_INVOICES', 'SAVE_MAIL_TEMPLATES', 'MAIL_TEXTS');
 if ((in_array($input->iType, $overviewTypes, true) && !$isAdmin && !$isEconomy) ||
     (in_array($input->iType, $economyTypes, true) && !$isEconomy))
 {
@@ -134,11 +159,14 @@ function addDays($iDate, $iDays)
   return date('Y-m-d', strtotime($iDate . ' ' . ($iDays >= 0 ? '+' : '') . intval($iDays) . ' days'));
 }
 
+$cINVOICE_EMAIL_SENT = !is_null(sqlFirstRow("SHOW COLUMNS FROM INVOICES LIKE 'EMAIL_SENT_DATE'"));
 $cINVOICE_SELECT = "SELECT i.INVOICE_ID, i.BATCH_ID, i.USER_ID, i.COMPETITOR_ID, i.FAMILY_ID, i.RECIPIENT_NAME, i.MESSAGE, " .
                    "  i.AMOUNT, i.INVOICE_FEE, i.STATUS, i.PAID_AMOUNT, i.PAID_DATE, i.REMINDERS, i.LAST_REMINDER_DATE, " .
                    "  i.MEMBER_HANDLED_DATE, i.MEMBER_HANDLED_COMMENT, i.MEMBER_HANDLED_TIME, " .
                    "  hu.first_name AS HANDLED_FIRST_NAME, hu.last_name AS HANDLED_LAST_NAME, " .
-                   "  b.BATCH_TYPE, b.TITLE, b.INVOICE_DATE, b.DUE_DATE, b.PERIOD_TO " .
+                   "  b.BATCH_TYPE, b.TITLE, b.INVOICE_DATE, b.DUE_DATE, b.PERIOD_FROM, b.PERIOD_TO" .
+                   // The date the invoice was emailed, the last part of patch 2.8
+                   ($cINVOICE_EMAIL_SENT ? ", i.EMAIL_SENT_DATE " : " ") .
                    "FROM INVOICES i INNER JOIN INVOICE_BATCHES b ON (i.BATCH_ID = b.BATCH_ID) " .
                    "  LEFT OUTER JOIN users hu ON (i.MEMBER_HANDLED_BY_USER_ID = hu.user_id) ";
 
@@ -170,6 +198,7 @@ function invoiceFromRow($iRow)
   $x->paidDate = $iRow['PAID_DATE'];
   $x->reminders = intval($iRow['REMINDERS']);
   $x->lastReminderDate = $iRow['LAST_REMINDER_DATE'];
+  $x->emailSentDate = isset($iRow['EMAIL_SENT_DATE']) ? $iRow['EMAIL_SENT_DATE'] : null;
   $x->isOverdue = $x->status == 'UNPAID' && $x->dueDate < date('Y-m-d');
   // Marked as handled by a member: paid on the date, or a payment registered in the bank for the date (in the future)
   $x->memberHandledDate = $iRow['MEMBER_HANDLED_DATE'];
@@ -309,6 +338,65 @@ function invoiceAllowedStatuses($iStatus, $iPaidAmount)
       return $iPaidAmount > 0 ? array('REFUNDED', 'UNPAID') : array('UNPAID');
   }
   return array();
+}
+
+// The saved payers outside the family, the last part of patch 2.8
+function invoicePayersTableExists()
+{
+  return !is_null(sqlFirstRow("SHOW TABLES LIKE 'INVOICE_PAYERS'"));
+}
+
+// The comment of a payment registered from the bookkeeping, e.g. "Fortnox ver A935: Ylvar Emanuelsson". " ver A935:"
+// finds it when the same export is read again (paymentImportComment in ImportPaymentsModal.tsx reads it).
+function paymentImportComment($iSource, $iVoucher, $iPayer)
+{
+  global $cPAYMENT_SOURCES;
+  return cutString($cPAYMENT_SOURCES[$iSource] . ($iVoucher != '' ? ' ver ' . $iVoucher : '') . ':' . ($iPayer != '' ? ' ' . $iPayer : ''), 255);
+}
+
+// The accounting systems the payments are registered from
+$cPAYMENT_SOURCES = array('FORTNOX' => 'Fortnox', 'BOKIO' => 'Bokio', 'SPIRIS' => 'Spiris', 'SPEEDLEDGER' => 'SpeedLedger',
+                          'BL' => 'Björn Lundén', 'OTHER' => 'bokföringen');
+
+function cutString($iValue, $iMaxLength)
+{
+  return function_exists('mb_substr') ? mb_substr($iValue, 0, $iMaxLength) : substr($iValue, 0, $iMaxLength);
+}
+
+// The name of the logged in user, {avsändare} in the mails
+function senderName()
+{
+  global $user_id;
+  $row = sqlFirstRow(sprintf("SELECT first_name, last_name FROM users WHERE user_id = %d", $user_id));
+  return is_null($row) ? '' : trim($row['first_name'] . ' ' . $row['last_name']);
+}
+
+// The account of the club from the web page (the server values loaded at the login, else the club config)
+function inputPayment($iInput)
+{
+  $payment = new stdClass();
+  foreach (array('payee', 'accountType', 'account', 'iban', 'bic', 'bankName', 'swishNumber') as $name)
+  {
+    $payment->$name = isset($iInput->payment) && is_object($iInput->payment) ? inputString($iInput->payment, $name, 64) : '';
+  }
+  return $payment;
+}
+
+// A template from the input (subject at most 200 characters, body at most 10000), null when it is missing
+function inputMailTemplate($iTemplate)
+{
+  if (!is_object($iTemplate) || !isset($iTemplate->subject) || !isset($iTemplate->body) || !is_string($iTemplate->subject) ||
+      !is_string($iTemplate->body))
+  {
+    return null;
+  }
+  $subject = cutString(trim($iTemplate->subject), 200);
+  $body = cutString(str_replace("\r\n", "\n", $iTemplate->body), 10000);
+  if ($subject == '' || trim($body) == '')
+  {
+    trigger_error('Ämne och text måste fyllas i.', E_USER_ERROR);
+  }
+  return array('subject' => $subject, 'body' => $body);
 }
 
 function invoiceStatusName($iStatus)
@@ -935,9 +1023,11 @@ switch ($input->iType)
       array_push($invoices, $row);
     }
     \db\mysql_free_result($result);
+    $payment = inputPayment($input);
+    $sender = senderName();
     foreach ($invoices as $invoice)
     {
-      $sentTo = sendInvoiceReminder($invoice);
+      $sentTo = sendInvoiceMail($invoice, 'REMINDER', $payment, $sender);
       if (count($sentTo) > 0)
       {
         sqlQueryOrError(sprintf("UPDATE INVOICES SET REMINDERS = REMINDERS + 1, LAST_REMINDER_DATE = NOW() WHERE INVOICE_ID = %d", $invoice['INVOICE_ID']));
@@ -949,6 +1039,101 @@ switch ($input->iType)
       array_push($rows->reminders, $x);
     }
     $rows->invoices = loadInvoices($cINVOICE_SELECT . "WHERE i.INVOICE_ID IN (" . implode(',', $invoiceIds) . ")");
+    break;
+
+  case 'SEND_INVOICES':
+    // The invoice by email (the template INVOICE), only unpaid ones (also the ones marked as handled by the member)
+    $invoiceIds = inputIds($input, 'invoiceIds');
+    if (count($invoiceIds) == 0)
+    {
+      trigger_error('Välj minst en faktura.', E_USER_ERROR);
+    }
+    $rows->sent = array();
+    $result = sqlQueryOrError($cINVOICE_SELECT . "WHERE i.STATUS = 'UNPAID' AND i.INVOICE_ID IN (" . implode(',', $invoiceIds) . ")");
+    $invoices = array();
+    while ($row = \db\mysql_fetch_assoc($result))
+    {
+      array_push($invoices, $row);
+    }
+    \db\mysql_free_result($result);
+    $payment = inputPayment($input);
+    $sender = senderName();
+    foreach ($invoices as $invoice)
+    {
+      $sentTo = sendInvoiceMail($invoice, 'INVOICE', $payment, $sender);
+      if (count($sentTo) > 0 && $cINVOICE_EMAIL_SENT)
+      {
+        sqlQueryOrError(sprintf("UPDATE INVOICES SET EMAIL_SENT_DATE = NOW() WHERE INVOICE_ID = %d", $invoice['INVOICE_ID']));
+      }
+      $x = new stdClass();
+      $x->invoiceId = intval($invoice['INVOICE_ID']);
+      $x->recipientName = $invoice['RECIPIENT_NAME'];
+      $x->sentTo = $sentTo;
+      array_push($rows->sent, $x);
+    }
+    $rows->invoices = loadInvoices($cINVOICE_SELECT . "WHERE i.INVOICE_ID IN (" . implode(',', $invoiceIds) . ")");
+    break;
+
+  case 'MAIL_TEMPLATES':
+    $rows->templates = invoiceMailTemplates();
+    $rows->defaults = invoiceMailDefaults();
+    $rows->fields = array();
+    foreach (invoiceMailFieldNames() as $sv => $en)
+    {
+      $field = new stdClass();
+      $field->sv = $sv;
+      $field->en = $en;
+      array_push($rows->fields, $field);
+    }
+    // Without CLUB_SETTINGS (patch 2.7) the defaults are used and nothing can be saved
+    $rows->canSave = $isEconomy && invoiceMailSettingsExist();
+    $rows->emailSentColumn = $cINVOICE_EMAIL_SENT;
+    break;
+
+  case 'SAVE_MAIL_TEMPLATES':
+    // A template that is the same as the default isn't saved (it follows the default)
+    $defaults = invoiceMailDefaults();
+    $templates = array();
+    foreach (invoiceMailTypes() as $type)
+    {
+      $template = isset($input->templates) && is_object($input->templates) && isset($input->templates->$type) ?
+                  inputMailTemplate($input->templates->$type) : null;
+      if (!is_null($template) && ($template['subject'] != $defaults[$type]['subject'] || trim($template['body']) != trim($defaults[$type]['body'])))
+      {
+        $templates[$type] = $template;
+      }
+    }
+    saveInvoiceMailTemplates($templates, $user_id);
+    $rows->templates = invoiceMailTemplates();
+    break;
+
+  case 'MAIL_TEXTS':
+    // The mails as they are sent (template: the one being edited, not saved), also for the invoices without email
+    $type = isset($input->type) && in_array($input->type, invoiceMailTypes(), true) ? $input->type : 'INVOICE';
+    $invoiceIds = inputIds($input, 'invoiceIds');
+    if (count($invoiceIds) == 0 || count($invoiceIds) > 1000)
+    {
+      trigger_error('Välj mellan 1 och 1000 fakturor.', E_USER_ERROR);
+    }
+    $template = isset($input->template) ? inputMailTemplate($input->template) : null;
+    $payment = inputPayment($input);
+    $sender = senderName();
+    $emails = invoiceEmailsOf($invoiceIds);
+    $rows->mails = array();
+    $result = sqlQueryOrError($cINVOICE_SELECT . "WHERE i.INVOICE_ID IN (" . implode(',', $invoiceIds) . ") ORDER BY i.RECIPIENT_NAME");
+    $invoices = array();
+    while ($row = \db\mysql_fetch_assoc($result))
+    {
+      array_push($invoices, $row);
+    }
+    \db\mysql_free_result($result);
+    foreach ($invoices as $invoice)
+    {
+      $mail = invoiceMailText($invoice, $type, $payment, $sender, $template);
+      $mail->invoiceId = intval($invoice['INVOICE_ID']);
+      $mail->emails = isset($emails[$mail->invoiceId]) ? $emails[$mail->invoiceId] : array();
+      array_push($rows->mails, $mail);
+    }
     break;
 
   case 'DELETE_INVOICE':
@@ -981,6 +1166,205 @@ switch ($input->iType)
     // The batch goes too when its last invoice is deleted
     sqlQueryOrError("DELETE FROM INVOICE_BATCHES WHERE BATCH_ID IN (" . implode(',', $batchIds) . ") " .
                     "AND NOT EXISTS (SELECT 1 FROM INVOICES i WHERE i.BATCH_ID = INVOICE_BATCHES.BATCH_ID)");
+    $rows->deleted = true;
+    break;
+
+  case 'PAYMENT_IMPORT_INFO':
+    // Nothing of an export is saved, the payments already registered are found in the history of the invoices
+    $rows->payersMissing = !invoicePayersTableExists();
+    $rows->payers = array();
+    if (!$rows->payersMissing)
+    {
+      // The name of the recipient as in recipientName
+      $result = sqlQueryOrError("SELECT p.PAYER_ID, p.PAYER_NAME, p.USER_ID, p.COMPETITOR_ID, p.FAMILY_ID, p.CRE_DATE, " .
+                                "  u.first_name, u.last_name, c.FIRST_NAME AS C_FIRST_NAME, c.LAST_NAME AS C_LAST_NAME, f.FAMILY_NAME " .
+                                "FROM INVOICE_PAYERS p LEFT OUTER JOIN users u ON (p.USER_ID = u.user_id) " .
+                                "  LEFT OUTER JOIN RACE_COMPETITORS c ON (p.COMPETITOR_ID = c.COMPETITOR_ID) " .
+                                "  LEFT OUTER JOIN RACE_FAMILIES f ON (p.FAMILY_ID = f.FAMILY_ID) " .
+                                "ORDER BY p.PAYER_NAME, p.PAYER_ID");
+      while ($row = \db\mysql_fetch_assoc($result))
+      {
+        $x = new stdClass();
+        $x->payerId = intval($row['PAYER_ID']);
+        $x->payerName = $row['PAYER_NAME'];
+        $x->userId = is_null($row['USER_ID']) ? null : intval($row['USER_ID']);
+        $x->competitorId = is_null($row['COMPETITOR_ID']) ? null : intval($row['COMPETITOR_ID']);
+        $x->familyId = is_null($row['FAMILY_ID']) ? null : intval($row['FAMILY_ID']);
+        $x->recipientName = !is_null($x->userId) ? trim($row['first_name'] . ' ' . $row['last_name']) :
+                            (!is_null($x->competitorId) ? trim($row['C_FIRST_NAME'] . ' ' . $row['C_LAST_NAME']) : trim($row['FAMILY_NAME']));
+        $x->creDate = $row['CRE_DATE'];
+        array_push($rows->payers, $x);
+      }
+      \db\mysql_free_result($result);
+    }
+    // Every change of what is paid, also by hand or with Swish (the voucher only from the bookkeeping)
+    $rows->registered = array();
+    $result = sqlQueryOrError("SELECT h.INVOICE_ID, h.EVENT_DATE, h.OLD_PAID_AMOUNT, h.NEW_PAID_AMOUNT, h.COMMENT, i.RECIPIENT_NAME " .
+                              "FROM INVOICE_HISTORY h INNER JOIN INVOICES i ON (h.INVOICE_ID = i.INVOICE_ID) " .
+                              "WHERE h.OLD_PAID_AMOUNT IS NOT NULL AND h.NEW_PAID_AMOUNT <> h.OLD_PAID_AMOUNT " .
+                              "  AND h.EVENT_DATE >= DATE_SUB(CURDATE(), INTERVAL 3 YEAR)");
+    while ($row = \db\mysql_fetch_assoc($result))
+    {
+      $x = new stdClass();
+      $x->invoiceId = intval($row['INVOICE_ID']);
+      $x->recipientName = $row['RECIPIENT_NAME'];
+      $x->date = $row['EVENT_DATE'];
+      $x->amount = invoiceMoney(invoiceMoney($row['NEW_PAID_AMOUNT']) - invoiceMoney($row['OLD_PAID_AMOUNT']));
+      $x->comment = $row['COMMENT'];
+      array_push($rows->registered, $x);
+    }
+    \db\mysql_free_result($result);
+    break;
+
+  case 'REGISTER_PAYMENTS':
+    // The payments of each invoice are added to what is paid, the payments first and then the corrections (negative,
+    // e.g. moved to another account), what is paid can't be negative. Each one is saved in the history of the invoice
+    // with the voucher, nothing else of the export is saved. A payment already in the history (the same invoice, date,
+    // amount and voucher, as many times as before) is skipped. Everything or nothing is saved.
+    $source = isset($input->source) && is_string($input->source) && isset($cPAYMENT_SOURCES[$input->source]) ? $input->source : 'OTHER';
+    $today = date('Y-m-d');
+    $byInvoice = array();
+    $occurrences = array();
+    $rows->skipped = 0;
+    if (isset($input->payments) && is_array($input->payments))
+    {
+      foreach ($input->payments as $index => $inputPayment)
+      {
+        $payment = new stdClass();
+        $payment->invoiceId = is_object($inputPayment) ? inputInt($inputPayment, 'invoiceId') : 0;
+        $payment->amount = is_object($inputPayment) ? inputMoney($inputPayment, 'amount') : null;
+        $payment->date = is_object($inputPayment) ? inputDate($inputPayment, 'date') : null;
+        if ($payment->invoiceId <= 0 || is_null($payment->amount) || $payment->amount == 0 || is_null($payment->date))
+        {
+          trigger_error('Betalning ' . ($index + 1) . ' är felaktig (faktura, belopp eller datum saknas).', E_USER_ERROR);
+        }
+        if ($payment->date > $today)
+        {
+          trigger_error('Betalning ' . ($index + 1) . ' har ett datum i framtiden.', E_USER_ERROR);
+        }
+        // No ":" in the voucher, it ends the voucher in the comment
+        $payment->voucher = str_replace(':', '', inputString($inputPayment, 'voucher', 32));
+        $payment->payer = inputString($inputPayment, 'payer', 128);
+        if ($payment->voucher != '')
+        {
+          // The same payment as many times as it is in the history is already registered
+          $key = $payment->invoiceId . '|' . $payment->date . '|' . moneyString($payment->amount) . '|' . $payment->voucher;
+          $occurrence = isset($occurrences[$key]) ? $occurrences[$key] : 0;
+          $occurrences[$key] = $occurrence + 1;
+          $like = str_replace(array('\\', '%', '_'), array('\\\\', '\\%', '\\_'), $payment->voucher);
+          $before = sqlFirstRow(sprintf("SELECT COUNT(*) AS number_of FROM INVOICE_HISTORY WHERE INVOICE_ID = %d AND EVENT_DATE = '%s' " .
+                                        "AND OLD_PAID_AMOUNT IS NOT NULL AND ROUND(NEW_PAID_AMOUNT - OLD_PAID_AMOUNT, 2) = %s AND COMMENT LIKE '%s'",
+                                        $payment->invoiceId,
+                                        $payment->date,
+                                        moneyString($payment->amount),
+                                        \db\mysql_real_escape_string('% ver ' . $like . ':%')));
+          if ($occurrence < intval($before['number_of']))
+          {
+            $rows->skipped++;
+            continue;
+          }
+        }
+        $byInvoice[$payment->invoiceId][] = $payment;
+      }
+    }
+    $rows->registered = 0;
+    foreach ($byInvoice as $invoiceId => $payments)
+    {
+      $invoice = sqlFirstRow(sprintf("SELECT INVOICE_ID, RECIPIENT_NAME, STATUS, AMOUNT, INVOICE_FEE, PAID_AMOUNT, PAID_DATE FROM INVOICES WHERE INVOICE_ID = %d FOR UPDATE", $invoiceId));
+      if (is_null($invoice))
+      {
+        trigger_error('Fakturan ' . $invoiceId . ' finns inte.', E_USER_ERROR);
+      }
+      $name = 'Faktura ' . $invoiceId . ' (' . $invoice['RECIPIENT_NAME'] . ')';
+      if ($invoice['STATUS'] == 'CANCELLED' || $invoice['STATUS'] == 'REFUNDED')
+      {
+        trigger_error($name . ' är ' . invoiceStatusName($invoice['STATUS']) . ', betalningen kan inte registreras.', E_USER_ERROR);
+      }
+      // The payments first, the corrections after them, each by the date
+      usort($payments, function ($a, $b)
+      {
+        if (($a->amount > 0) != ($b->amount > 0))
+        {
+          return $a->amount > 0 ? -1 : 1;
+        }
+        return strcmp($a->date, $b->date);
+      });
+      $total = invoiceMoney(invoiceMoney($invoice['AMOUNT']) + invoiceMoney($invoice['INVOICE_FEE']));
+      $status = $invoice['STATUS'];
+      $paid = invoiceMoney($invoice['PAID_AMOUNT']);
+      $paidDate = is_null($invoice['PAID_DATE']) ? null : substr($invoice['PAID_DATE'], 0, 10);
+      foreach ($payments as $payment)
+      {
+        $oldStatus = $status;
+        $oldPaid = $paid;
+        $paid = invoiceMoney($paid + $payment->amount);
+        if ($paid < 0)
+        {
+          trigger_error($name . ': rättelsen ' . moneyString($payment->amount) . ' kr (' . $payment->date . ') är mer än det som är betalt, ' .
+                        moneyString($oldPaid) . ' kr.', E_USER_ERROR);
+        }
+        $status = invoiceStatusFromPaid($status, $total, $paid);
+        if ($payment->amount > 0 && (is_null($paidDate) || $payment->date > $paidDate))
+        {
+          $paidDate = $payment->date;
+        }
+        addInvoiceHistory($invoiceId, $oldStatus, $status, $oldPaid, $paid, paymentImportComment($source, $payment->voucher, $payment->payer),
+                          null, $user_id, $payment->date);
+        $rows->registered++;
+      }
+      // The mark of the member as handled is checked now, it is still in the history (as SET_STATUS)
+      sqlQueryOrError(sprintf("UPDATE INVOICES SET STATUS = '%s', PAID_AMOUNT = %s, PAID_DATE = %s, MEMBER_HANDLED_DATE = NULL, " .
+                              "MEMBER_HANDLED_COMMENT = NULL, MEMBER_HANDLED_BY_USER_ID = NULL, MEMBER_HANDLED_TIME = NULL WHERE INVOICE_ID = %d",
+                              $status,
+                              moneyString($paid),
+                              $paid <= 0 || is_null($paidDate) ? "NULL" : "'" . $paidDate . "'",
+                              $invoiceId));
+    }
+    // A payer outside the family of the recipient, found by its name next time (not without the table)
+    $rows->savedPayers = 0;
+    if (isset($input->payers) && is_array($input->payers) && invoicePayersTableExists())
+    {
+      foreach ($input->payers as $inputPayer)
+      {
+        if (!is_object($inputPayer))
+        {
+          continue;
+        }
+        $payerName = inputString($inputPayer, 'payerName', 128);
+        $userId = inputInt($inputPayer, 'userId');
+        $competitorId = inputInt($inputPayer, 'competitorId');
+        $familyId = inputInt($inputPayer, 'familyId');
+        if ($payerName == '' || ($userId > 0 ? 1 : 0) + ($competitorId > 0 ? 1 : 0) + ($familyId > 0 ? 1 : 0) != 1)
+        {
+          continue;
+        }
+        $where = sprintf("PAYER_NAME = '%s' AND USER_ID %s AND COMPETITOR_ID %s AND FAMILY_ID %s",
+                         \db\mysql_real_escape_string($payerName),
+                         $userId > 0 ? '= ' . $userId : 'IS NULL',
+                         $competitorId > 0 ? '= ' . $competitorId : 'IS NULL',
+                         $familyId > 0 ? '= ' . $familyId : 'IS NULL');
+        if (is_null(sqlFirstRow("SELECT PAYER_ID FROM INVOICE_PAYERS WHERE " . $where)))
+        {
+          sqlQueryOrError(sprintf("INSERT INTO INVOICE_PAYERS (PAYER_NAME, USER_ID, COMPETITOR_ID, FAMILY_ID, CRE_BY_USER_ID, CRE_DATE) VALUES ('%s', %s, %s, %s, %d, NOW())",
+                                  \db\mysql_real_escape_string($payerName),
+                                  $userId > 0 ? $userId : 'NULL',
+                                  $competitorId > 0 ? $competitorId : 'NULL',
+                                  $familyId > 0 ? $familyId : 'NULL',
+                                  $user_id));
+          $rows->savedPayers++;
+        }
+      }
+    }
+    $rows->invoices = count($byInvoice) == 0 ? array() :
+                      loadInvoices($cINVOICE_SELECT . "WHERE i.INVOICE_ID IN (" . implode(',', array_map('intval', array_keys($byInvoice))) . ")");
+    break;
+
+  case 'DELETE_PAYER':
+    if (!invoicePayersTableExists())
+    {
+      trigger_error('Databasen saknar tabellen för avvikande betalare, kör sista delen av sportclub_patch_2.8.sql.', E_USER_ERROR);
+    }
+    sqlQueryOrError(sprintf("DELETE FROM INVOICE_PAYERS WHERE PAYER_ID = %d", inputInt($input, 'payerId')));
     $rows->deleted = true;
     break;
 

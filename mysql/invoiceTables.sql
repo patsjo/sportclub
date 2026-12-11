@@ -7,7 +7,9 @@
 -- # INVOICES         one per recipient: a user, a          #
 -- #                  competitor or a family. STATUS        #
 -- #                  UNPAID, PAID, OVERPAID, CANCELLED or  #
--- #                  REFUNDED. MEMBER_HANDLED_* the member  #
+-- #                  REFUNDED. EMAIL_SENT_DATE when the    #
+-- #                  invoice was emailed (the template).   #
+-- #                  MEMBER_HANDLED_* the member           #
 -- #                  marked it as handled: paid on, or a   #
 -- #                  payment registered in the bank for,   #
 -- #                  MEMBER_HANDLED_DATE (cleared when the #
@@ -20,6 +22,9 @@
 -- #                  and NEW_AMOUNT when the economy      #
 -- #                  responsible changed the amount.      #
 -- # SWISH_PAYMENTS   the payment requests sent to Swish.  #
+-- # INVOICE_PAYERS   the payers outside the family, found  #
+-- #                  when payments are registered from the #
+-- #                  bookkeeping (the export isn't saved). #
 -- ##########################################################
 
 CREATE TABLE IF NOT EXISTS INVOICE_BATCHES
@@ -54,6 +59,7 @@ CREATE TABLE IF NOT EXISTS INVOICES
     PAID_DATE DATETIME DEFAULT NULL,
     REMINDERS INT UNSIGNED NOT NULL DEFAULT 0,
     LAST_REMINDER_DATE DATETIME DEFAULT NULL,
+    EMAIL_SENT_DATE DATETIME DEFAULT NULL,
     MEMBER_HANDLED_DATE DATE DEFAULT NULL,
     MEMBER_HANDLED_COMMENT VARCHAR(255) DEFAULT NULL,
     MEMBER_HANDLED_BY_USER_ID INT UNSIGNED DEFAULT NULL,
@@ -127,4 +133,19 @@ CREATE TABLE IF NOT EXISTS SWISH_PAYMENTS
     INDEX IDX_SWISH_PAYMENTS_MAP_ORDER (MAP_ORDER_ID, STATUS),
     CONSTRAINT FK_SWISH_PAYMENTS_INVOICE FOREIGN KEY (INVOICE_ID)
     REFERENCES INVOICES(INVOICE_ID) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- INVOICE_PAYERS: someone outside the family who pays for the recipient (a user, a competitor or a family), e.g. a
+-- grandparent. Saved when such a payment is registered, the payments of the name match the recipient next time.
+CREATE TABLE IF NOT EXISTS INVOICE_PAYERS
+(
+    PAYER_ID INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    PAYER_NAME VARCHAR(128) NOT NULL,
+    USER_ID INT UNSIGNED DEFAULT NULL,
+    COMPETITOR_ID INT UNSIGNED DEFAULT NULL,
+    FAMILY_ID INT UNSIGNED DEFAULT NULL,
+    CRE_BY_USER_ID INT UNSIGNED NOT NULL,
+    CRE_DATE DATETIME NOT NULL,
+    PRIMARY KEY (PAYER_ID),
+    INDEX IDX_INVOICE_PAYERS_NAME (PAYER_NAME)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

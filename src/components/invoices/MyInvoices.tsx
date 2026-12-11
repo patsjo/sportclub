@@ -15,7 +15,6 @@ import {
   Typography
 } from 'antd';
 import { CheckCircleOutlined } from '@ant-design/icons';
-import dayjs from 'dayjs';
 import { observer } from 'mobx-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -23,23 +22,15 @@ import { styled } from 'styled-components';
 import { IInvoice, IMarkHandledResponse, IMyInvoicesResponse } from '../../models/invoiceModel';
 import { PostJsonData } from '../../utils/api';
 import { useMobxStore } from '../../utils/mobxStore';
-import { IPdfSettings } from '../../utils/pdf';
-import { generatePdfStatus, getInvoicePdf, IFeesRecord } from '../../utils/pdfInvoice';
+import { generatePdfStatus, getInvoicePdf } from '../../utils/pdfInvoice';
+import { invoiceMetadata, invoicePdfSettings, invoicePrintObject } from '../../utils/pdfInvoiceLetters';
 import { useIsMobile } from '../../utils/useIsMobile';
 import { SpinnerDiv } from '../styled/styled';
 import ForeignPaymentCard from './ForeignPaymentCard';
 import InvoiceRowsTable from './InvoiceRowsTable';
 import PaymentQrCode from './PaymentQrCode';
 import { paymentMessage, paymentQrs } from './paymentQr';
-import {
-  errorText,
-  formatMoney,
-  invoiceLeft,
-  InvoiceStatusTag,
-  isClosed,
-  isMemberHandled,
-  isPartlyPaid
-} from './invoiceHelper';
+import { errorText, formatMoney, invoiceLeft, InvoiceStatusTag, isMemberHandled, isPartlyPaid } from './invoiceHelper';
 import MarkHandledModal from './MarkHandledModal';
 import SwishPaymentModal from './SwishPaymentModal';
 
@@ -69,9 +60,6 @@ const QrRow = styled.div`
   justify-content: flex-end;
   margin-top: 8px;
 `;
-
-// The same as the default of the event fees PDF in ResultsFees
-const invoicePdfSettings: IPdfSettings = { pageSize: 'A4', pageOrientation: 'portrait', pageMargins: [25, 20, 20, 20] };
 
 /** The invoices of the logged in user, to the user, the linked competitor and the family */
 const MyInvoices = observer(() => {
@@ -119,65 +107,13 @@ const MyInvoices = observer(() => {
     async (invoice: IInvoice) => {
       setPdfInvoiceId(invoice.invoiceId);
       generatePdfStatus.abortLoading = false;
-      const competitorId = invoice.competitorId ?? 0;
-      const details: IFeesRecord[] =
-        invoice.rows.length > 0
-          ? invoice.rows.map(row => ({
-              competitorId,
-              description: row.description,
-              numberOf: row.numberOf,
-              totalFee: row.totalFee,
-              feeToClub: row.amount
-            }))
-          : [
-              {
-                competitorId,
-                description: invoice.title,
-                numberOf: 1,
-                totalFee: invoice.amount,
-                feeToClub: invoice.amount
-              }
-            ];
-      if (invoice.invoiceFee > 0) {
-        details.push({
-          competitorId,
-          description: t('invoices.InvoiceFee'),
-          numberOf: 1,
-          totalFee: invoice.invoiceFee,
-          feeToClub: invoice.invoiceFee
-        });
-      }
-      const invoiceDate = dayjs(invoice.invoiceDate);
       try {
         await getInvoicePdf(
           clubModel.corsProxy ?? '',
           clubModel.logo.url,
           clubModel.clubInfo,
-          {
-            ...clubModel.invoice,
-            title: invoice.title,
-            startDate: invoiceDate,
-            endDate: invoiceDate,
-            dueDate: dayjs(invoice.dueDate)
-          },
-          [
-            {
-              invoiceMessage: invoice.message,
-              details,
-              invoiceNumber: String(invoice.invoiceId),
-              invoiceDate,
-              qrAmount: invoiceLeft(invoice),
-              // Paid fully or partly, a cancelled invoice isn't shown as paid
-              payment:
-                !isClosed(invoice) && invoice.paidAmount > 0
-                  ? {
-                      paidAmount: invoice.paidAmount,
-                      paidDate: invoice.paidDate ? dayjs(invoice.paidDate) : null,
-                      leftToPay: invoiceLeft(invoice)
-                    }
-                  : undefined
-            }
-          ],
+          invoiceMetadata(invoice, clubModel.invoice),
+          [invoicePrintObject(invoice, t('invoices.InvoiceFee'))],
           invoicePdfSettings,
           () => {},
           () => {}
