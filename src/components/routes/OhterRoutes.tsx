@@ -4,6 +4,7 @@ import { useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
 import { getPageId, getSubMenu } from '../../utils/htmlEditorMenuHelper';
 import { useMobxStore } from '../../utils/mobxStore';
+import EventSection from '../eventPage/EventSection';
 import HtmlEditor from '../htmlEditor/HtmlEditor';
 import { SpinnerDiv } from '../styled/styled';
 import ShowSubmenuItems from './ShowSubmenuItems';
@@ -30,12 +31,23 @@ const OtherRoutes = observer(() => {
     [globalStateModel.htmlEditorMenu, location.pathname]
   );
 
+  const menuPath = decodeURI(location.pathname).replace(/\/+$/, '');
+
   return pageIdFromLocation === -1000 && subMenuFromLocation === -1000 ? (
-    <Alert showIcon title="Error" description="404 - Page not found" type="error" />
+    <EventSection
+      menuPath={menuPath}
+      notFound={<Alert showIcon title="Error" description="404 - Page not found" type="error" />}
+    />
   ) : pageIdFromLocation !== undefined && pageIdFromLocation !== -1000 ? (
-    <HtmlEditor pageIdFromLocation={pageIdFromLocation} />
+    <>
+      <HtmlEditor pageIdFromLocation={pageIdFromLocation} />
+      {location.pathname !== '/page/new' ? <EventSection menuPath={menuPath} /> : null}
+    </>
   ) : subMenuFromLocation !== undefined && subMenuFromLocation !== -1000 ? (
-    <ShowSubmenuItems subMenu={subMenuFromLocation} />
+    <>
+      <ShowSubmenuItems subMenu={subMenuFromLocation} />
+      <EventSection menuPath={menuPath} />
+    </>
   ) : (
     <SpinnerDiv>
       <Spin size="large" />

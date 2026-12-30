@@ -24,7 +24,7 @@ const WideToolbarHolder = styled.div<{ $hideBelow: number }>`
   }
 `;
 
-const toolbarModules = ['News', 'Eventor', 'ScoringBoard', 'Stars'];
+const toolbarModules = ['News', 'Eventor', 'EventMap', 'ScoringBoard', 'Stars'];
 /** About the width of a toolbar button, the text is 10px (about 6px per character), padding and margin */
 const toolbarItemWidth = (name: string) => Math.max(46, name.length * 6) + 10 + 10;
 
@@ -70,6 +70,9 @@ const Toolbar = observer(() => {
                   break;
                 case 'Stars':
                   globalStateModel.setDashboard(navigate, '/competitor/presentation');
+                  break;
+                case 'EventMap':
+                  globalStateModel.setDashboard(navigate, '/eventmap');
                   break;
                 default:
                   return null;
