@@ -22,6 +22,7 @@ import {
   PicRightOutlined,
   PictureOutlined,
   PlusOutlined,
+  PushpinOutlined,
   RollbackOutlined,
   SmileOutlined,
   StarOutlined,
@@ -71,6 +72,7 @@ export type MaterialIconsType =
   | 'ScoringBoardIcon'
   | 'StarsIcon'
   | 'EventorIcon'
+  | 'EventMapIcon'
   | 'CupIcon';
 
 interface IMaterialIconProps {
@@ -152,6 +154,8 @@ const MaterialIcon = ({ icon, fontSize, marginRight }: IMaterialIconProps) => {
           style={{ marginRight: marginRight }}
         />
       );
+    case 'EventMapIcon':
+      return <PushpinOutlined style={{ verticalAlign: 'middle', fontSize: fontSize }} />;
     default:
       return icon;
   }

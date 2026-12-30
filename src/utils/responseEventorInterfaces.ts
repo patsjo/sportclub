@@ -200,7 +200,14 @@ export interface IEventorEvent {
   ClassTypeId?: string[] | string;
   DisciplineId?: string;
   EventAttributeId?: string;
-  HashTableEntry?: unknown;
+  HashTableEntry?: IEventorHashTableEntry[] | IEventorHashTableEntry;
+}
+
+/** Settings of an event, e.g. Eventor_LiveloxEventConfigurations */
+interface IEventorHashTableEntry {
+  Key: string;
+  /** An object when it is empty */
+  Value?: unknown;
 }
 
 export interface IEventorEvents {

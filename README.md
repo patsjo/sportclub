@@ -79,6 +79,24 @@ To use the cups, add the `Cup` module to your club config file:
 }
 ```
 
+## Event map and event pages
+
+The event map (`/eventmap`) shows the events of the club, from Eventor and older ones added by hand. Every event has its own page, linked from the map, with place, text, links (results, split times, Livelox, ...), maps and images with captions, reactions and comments.
+
+An administrator edits the page with _Edit the page_, and writes the text in the same editor as the web pages, and chooses the section of the web page, the same path as in the menu (e.g. `/Arrangemang/Sommarserien/2026`). The events are then shown below the content of that web page, and in a program on the pages above it. Several events are moved at once in `/eventmap/admin`. The sync from Eventor never changes the pages.
+
+To use the event map, create the tables with `mysql/eventmap.sql` (after the file tables, it refers to them) and add the `EventMap` module to your club config file:
+
+```ts
+{
+  name: 'EventMap',
+  addUrl: 'https://yourclub.com/eventmap/save.php',
+  deleteUrl: 'https://yourclub.com/eventmap/delete.php',
+  updateUrl: 'https://yourclub.com/eventmap/save.php',
+  queryUrl: 'https://yourclub.com/eventmap/jsonEventMapQuery.php'
+}
+```
+
 ## Visual Studio Code Setup
 
 Download font "Fira Code" and use font ligatures, for a nice look and feel.

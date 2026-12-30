@@ -6,8 +6,9 @@
 //# -------------------------------------------------------- #
 //# Reactions (like, dislike, heart) and comments on news,   #
 //# calendar activities, Eventor races and cup races and     #
-//# reports. Users and guests (Google/Facebook) can react    #
-//# and comment, everyone can see them.                      #
+//# reports, and events on the event map. Users and guests   #
+//# (Google/Facebook) can react and comment, everyone can    #
+//# see them.                                                #
 //# -------------------------------------------------------- #
 //# Modification History:                                    #
 //# =====================                                    #
@@ -19,7 +20,7 @@
 include_once($_SERVER["DOCUMENT_ROOT"] . "/include/db.php");
 include_once($_SERVER["DOCUMENT_ROOT"] . "/include/users.php");
 
-$cSOCIAL_TARGET_TYPES = array('NEWS', 'CALENDAR', 'MAP', 'CUP_RACE', 'CUP_REPORT');
+$cSOCIAL_TARGET_TYPES = array('NEWS', 'CALENDAR', 'MAP', 'CUP_RACE', 'CUP_REPORT', 'EVENT');
 $cSOCIAL_REACTIONS = array('LIKE', 'DISLIKE', 'HEART');
 $cSOCIAL_COMMENT_MAX_LENGTH = 1000;
 $cSOCIAL_MAX_TARGETS = 200;
