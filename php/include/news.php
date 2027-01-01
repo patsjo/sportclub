@@ -15,6 +15,7 @@
 //# Date        By      Description                          #
 //# ----------  ------  ------------------------------------ #
 //# 2026-08-30  JohBla  Initial version                      #
+//# 2027-01-01  JohBla  Fix upload of PDF files in PHP 8.5   #
 //############################################################
 
 //########################
@@ -116,7 +117,10 @@ function insertNewsFile($file, $user_id, $now)
 
   $cache_file = $_SERVER["DOCUMENT_ROOT"] . '/cache/' . $file->iFileName;
   file_put_contents($cache_file, $decoded_filedata, LOCK_EX);
-  list($image_width, $image_height, $image_type, $image_attr) = @getimagesize('file://' . $cache_file);
+  // false when it isn't an image, e.g. a PDF, and list() of false is an error from PHP 8.5
+  $image_size = @getimagesize('file://' . $cache_file);
+  $image_width = is_array($image_size) ? $image_size[0] : 0;
+  $image_height = is_array($image_size) ? $image_size[1] : 0;
   unlink($cache_file);
 
   $query = sprintf("INSERT INTO files " .

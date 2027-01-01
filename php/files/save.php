@@ -21,6 +21,7 @@
 //# 2008-01-02  PatSjo  Max file size changed from 256K to 8M#
 //# 2024-02-03  PatSjo  Change to JSON in and out            #
 //# 2008-01-02  PatSjo  Max file size changed from 8M to 32M #
+//# 2027-01-01  JohBla  Fix upload of PDF files in PHP 8.5   #
 //############################################################
 
 include_once($_SERVER["DOCUMENT_ROOT"] . "/include/db.php");
@@ -99,7 +100,10 @@ if ($input->iType == "FILE")
     
     $cache_file = $_SERVER["DOCUMENT_ROOT"] . '/cache/' . $input->fileName;
     file_put_contents($cache_file, $decoded_filedata, LOCK_EX);
-    list($image_width, $image_height, $image_type, $image_attr) = @getimagesize('file://' . $cache_file);
+    // false when it isn't an image, e.g. a PDF, and list() of false is an error from PHP 8.5
+    $image_size = @getimagesize('file://' . $cache_file);
+    $image_width = is_array($image_size) ? $image_size[0] : 0;
+    $image_height = is_array($image_size) ? $image_size[1] : 0;
     unlink($cache_file);
 
     $query = sprintf("INSERT INTO files " .
