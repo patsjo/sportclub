@@ -49,17 +49,22 @@ const EventPage = observer(() => {
       </SpinnerDiv>
     );
 
-  const sections = event.menuPath?.split('/').filter(Boolean) ?? [];
-
   return (
     <Container>
-      {sections.length > 0 ? (
-        <Breadcrumb
-          style={{ marginBottom: 12 }}
-          items={sections.map((name, index) => ({
-            title: <Link to={encodeURI(`/${sections.slice(0, index + 1).join('/')}`)}>{name}</Link>
-          }))}
-        />
+      {event.menuPaths?.length ? (
+        <div style={{ marginBottom: 12 }}>
+          {event.menuPaths.map(menuPath => (
+            <Breadcrumb
+              key={menuPath}
+              items={menuPath
+                .split('/')
+                .filter(Boolean)
+                .map((name, index, names) => ({
+                  title: <Link to={encodeURI(`/${names.slice(0, index + 1).join('/')}`)}>{name}</Link>
+                }))}
+            />
+          ))}
+        </div>
       ) : null}
       <EventArticle event={event}>
         {!hasPageContent(event) ? <p>{t('eventPage.NoContent')}</p> : null}

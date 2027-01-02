@@ -9,10 +9,11 @@
 //# Eventor sync. Body:                                      #
 //#   { events: IEvent[], removedEventIds: [{eventId,source}]}#
 //# The page of an event (never changed by the sync):        #
-//#   { iType: "PAGE", eventId, source, menuPath, place,     #
+//#   { iType: "PAGE", eventId, source, menuPaths: [], place,#
 //#     description, links: [{name,url}], iFiles }           #
-//# Move events to a section of the web page:                #
-//#   { iType: "SECTION", menuPath, events: [{eventId,source}]}#
+//# Add events to a section of the web page, or remove them: #
+//#   { iType: "ADD_SECTION" | "REMOVE_SECTION", menuPath,   #
+//#     events: [{eventId,source}] }                         #
 //############################################################
 
 include_once($_SERVER["DOCUMENT_ROOT"] . "/include/db.php");
@@ -41,9 +42,9 @@ if (is_object($input) && isset($input->iType))
   {
     $response = saveEventMapPage($input);
   }
-  elseif ($input->iType === 'SECTION')
+  elseif ($input->iType === 'ADD_SECTION' || $input->iType === 'REMOVE_SECTION')
   {
-    saveEventMapSection($input);
+    saveEventMapSection($input, $input->iType === 'ADD_SECTION');
     $response = array('saved' => count($input->events));
   }
   else

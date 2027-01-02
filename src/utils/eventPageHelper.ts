@@ -15,8 +15,8 @@ export interface IEventRow {
   url: string | null;
   orderBy: number;
   eventStatus: string | null;
-  /** The section of the web page, the same path as in the menu, e.g. /Arrangemang/Sommarserien/2026 */
-  menuPath?: string | null;
+  /** The sections of the web page, the same paths as in the menu, e.g. /Arrangemang/Sommarserien/2026 */
+  menuPaths?: string[];
   place?: string | null;
 }
 
@@ -86,9 +86,13 @@ const normalizePath = (path: string) => path.toLocaleLowerCase().replace(/\s+/g,
 
 export const isSamePath = (a: string | null | undefined, b: string) => !!a && normalizePath(a) === normalizePath(b);
 
-/** In the section or in one below it */
-export const isInSection = (menuPath: string | null | undefined, section: string) =>
-  !!menuPath && `${normalizePath(menuPath)}/`.startsWith(`${normalizePath(section)}/`);
+/** One of the sections is the section itself, not one below it */
+export const isDirectlyInSection = (menuPaths: string[] | undefined, section: string) =>
+  !!menuPaths?.some(path => isSamePath(path, section));
+
+/** One of the sections is the section or one below it */
+export const isInSection = (menuPaths: string[] | undefined, section: string) =>
+  !!menuPaths?.some(path => `${normalizePath(path)}/`.startsWith(`${normalizePath(section)}/`));
 
 export const isValidSection = (path: string) => /^(\/[^/]+)+$/.test(path);
 
@@ -105,18 +109,19 @@ export const menuSections = (menu?: IMenu): string[] =>
  * The sections that have events, also the ones above them that collect several, for a filter.
  * A top level that all events share (e.g. /Arrangemang) says nothing and is left out.
  */
-export const usedSections = (events: Pick<IEventRow, 'menuPath'>[]): { path: string; label: string }[] => {
+export const usedSections = (events: Pick<IEventRow, 'menuPaths'>[]): { path: string; label: string }[] => {
   const paths = new Map<string, string>();
   const direct = new Set<string>();
-  events.forEach(({ menuPath }) => {
-    if (!menuPath) return;
-    direct.add(normalizePath(menuPath));
-    const parts = menuPath.split('/').filter(Boolean);
-    parts.forEach((_, index) => {
-      const path = `/${parts.slice(0, index + 1).join('/')}`;
-      if (!paths.has(normalizePath(path))) paths.set(normalizePath(path), path);
-    });
-  });
+  events.forEach(({ menuPaths }) =>
+    menuPaths?.forEach(menuPath => {
+      direct.add(normalizePath(menuPath));
+      const parts = menuPath.split('/').filter(Boolean);
+      parts.forEach((_, index) => {
+        const path = `/${parts.slice(0, index + 1).join('/')}`;
+        if (!paths.has(normalizePath(path))) paths.set(normalizePath(path), path);
+      });
+    })
+  );
   const all = [...paths.entries()];
   const topLevels = all.filter(([, path]) => path.lastIndexOf('/') === 0);
   const onlyTop = topLevels.length === 1 && !direct.has(topLevels[0][0]) ? topLevels[0][1] : undefined;

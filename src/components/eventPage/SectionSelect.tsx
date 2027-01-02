@@ -13,7 +13,7 @@ interface ISectionSelectProps {
   style?: React.CSSProperties;
 }
 
-/** The sections of the web page from the menu, a new one can be typed */
+/** One section of the web page from the menu, a new one can be typed. SectionsSelect is for several. */
 const SectionSelect = observer(({ id, value, onChange, placeholder, style }: ISectionSelectProps) => {
   const { globalStateModel } = useMobxStore();
   const options = useMemo(

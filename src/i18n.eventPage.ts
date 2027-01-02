@@ -7,8 +7,9 @@ export const eventPageSv = {
   Edit: 'Redigera sidan',
   EditTitle: 'Redigera arrangemangets sida',
   Section: 'Avdelning på hemsidan',
+  Sections: 'Avdelningar på hemsidan',
   SectionInfo:
-    'Samma sökväg som i menyn, t.ex. /Arrangemang/Sommarserien/2026. Arrangemanget visas då på den sidan. Välj en befintlig eller skriv en ny.',
+    'Samma sökväg som i menyn, t.ex. /Arrangemang/Sommarserien/2026. Arrangemanget visas då på de sidorna. Välj en eller flera befintliga, eller skriv en ny.',
   SectionFormat: 'Sökvägen ska börja med / och får inte sluta med /, t.ex. /Arrangemang/Sommarserien/2026',
   AllSections: 'Alla avdelningar',
   Place: 'Plats',
@@ -23,7 +24,7 @@ export const eventPageSv = {
   NoSplitTimes: 'Arrangemanget har inga sträcktider i WinSplits.',
   NoLivelox: 'Arrangemanget är inte kopplat till Livelox i Eventor.',
   NoSeries:
-    'Ingen serie hittades på avdelningen. Öppna serien i Eventor och klistra in länken, så hittas den för nästa arrangemang på samma avdelning.',
+    'Ingen serie hittades på avdelningarna. Öppna serien i Eventor och klistra in länken, så hittas den för nästa arrangemang på samma avdelning.',
   Results: 'Resultat',
   SplitTimes: 'Sträcktider',
   Standings: 'Poängställning',
@@ -41,8 +42,10 @@ export const eventPageSv = {
   Starters_other: '{{count}} startande',
   MoreInformation: 'Mer information',
   Page: 'Sida',
-  MoveSelected: 'Flytta {{count}} valda till avdelningen',
-  Moved: 'Arrangemangen flyttades',
+  AddToSection: 'Lägg till {{count}} valda i avdelningen',
+  RemoveFromSection: 'Ta bort {{count}} valda från avdelningen',
+  AddedToSection: 'Arrangemangen lades till i avdelningen',
+  RemovedFromSection: 'Arrangemangen togs bort från avdelningen',
   DeleteInfo: 'Även arrangemangets text, länkar och bilder tas bort.'
 };
 
@@ -53,8 +56,9 @@ export const eventPageEn: typeof eventPageSv = {
   Edit: 'Edit the page',
   EditTitle: 'Edit the page of the event',
   Section: 'Section of the web page',
+  Sections: 'Sections of the web page',
   SectionInfo:
-    'The same path as in the menu, e.g. /Events/Summer series/2026. The event is then shown on that page. Choose an existing one or type a new one.',
+    'The same path as in the menu, e.g. /Events/Summer series/2026. The event is then shown on those pages. Choose one or more existing ones, or type a new one.',
   SectionFormat: 'The path must start with / and may not end with /, e.g. /Events/Summer series/2026',
   AllSections: 'All sections',
   Place: 'Place',
@@ -69,7 +73,7 @@ export const eventPageEn: typeof eventPageSv = {
   NoSplitTimes: 'The event has no split times in WinSplits.',
   NoLivelox: 'The event is not connected to Livelox in Eventor.',
   NoSeries:
-    'No series was found in the section. Open the series in Eventor and paste the link, then it is found for the next event in the same section.',
+    'No series was found in the sections. Open the series in Eventor and paste the link, then it is found for the next event in the same section.',
   Results: 'Results',
   SplitTimes: 'Split times',
   Standings: 'Standings',
@@ -87,7 +91,9 @@ export const eventPageEn: typeof eventPageSv = {
   Starters_other: '{{count}} starters',
   MoreInformation: 'More information',
   Page: 'Page',
-  MoveSelected: 'Move {{count}} selected to the section',
-  Moved: 'The events were moved',
+  AddToSection: 'Add {{count}} selected to the section',
+  RemoveFromSection: 'Remove {{count}} selected from the section',
+  AddedToSection: 'The events were added to the section',
+  RemovedFromSection: 'The events were removed from the section',
   DeleteInfo: 'The text, links and images of the event are also deleted.'
 };

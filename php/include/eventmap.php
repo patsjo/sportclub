@@ -5,7 +5,7 @@
 //# Author:  JohBla                                          #
 //# -------------------------------------------------------- #
 //# Shared helpers for the events on the event map and their #
-//# pages (section, place, text, links and images). The      #
+//# pages (sections, place, text, links and images). The     #
 //# images are stored in the news folder, see news.php.      #
 //############################################################
 
@@ -69,6 +69,34 @@ function eventMapMenuPath($iInput)
   return $path;
 }
 
+// The sections of an event. Required, so that a web page from before there could be several never removes them.
+function eventMapMenuPaths($iInput)
+{
+  if (!isset($iInput->menuPaths) || !is_array($iInput->menuPaths))
+  {
+    eventMapError('Felaktig parameter "menuPaths", ladda om sidan och försök igen.');
+  }
+  $paths = array();
+  foreach ($iInput->menuPaths as $menuPath)
+  {
+    $x = new stdClass();
+    $x->menuPath = $menuPath;
+    $path = eventMapMenuPath($x);
+    if (!is_null($path))
+    {
+      array_push($paths, $path);
+    }
+  }
+  return $paths;
+}
+
+// Spaces and upper and lower case are ignored, the same as for the paths of the web pages (utils/htmlEditorMenuHelper.ts)
+function eventMapPathKey($iMenuPath)
+{
+  $path = preg_replace('/\s+/u', '', $iMenuPath);
+  return function_exists('mb_strtolower') ? mb_strtolower($path, 'UTF-8') : strtolower($path);
+}
+
 function eventMapRow2Event($iRow)
 {
   $x = new stdClass();
@@ -83,17 +111,17 @@ function eventMapRow2Event($iRow)
   $x->url = $iRow['URL'];
   $x->orderBy = intval($iRow['ORDER_BY']);
   $x->eventStatus = $iRow['EVENT_STATUS'];
-  $x->menuPath = $iRow['MENU_PATH'];
+  $x->menuPaths = array();
   $x->place = $iRow['PLACE'];
   return $x;
 }
 
-// The events, with $iFull also the text, links and files of their pages
+// The events with their sections, with $iFull also the text, links and files of their pages
 function getEventMapEvents($iWhere, $iFull)
 {
   $result = sqlQueryOrError(
     "SELECT EVENT_ID, SOURCE, NAME, DATE_FORMAT(EVENT_DATE, '%Y-%m-%d') AS EVENT_DATE, CLASSIFICATION_ID, LONGITUDE, " .
-    "LATITUDE, START_COUNT, URL, ORDER_BY, EVENT_STATUS, MENU_PATH, PLACE" . ($iFull ? ", DESCRIPTION, LINKS" : "") .
+    "LATITUDE, START_COUNT, URL, ORDER_BY, EVENT_STATUS, PLACE" . ($iFull ? ", DESCRIPTION, LINKS" : "") .
     " FROM EVENTMAP_EVENTS E" . (strlen($iWhere) > 0 ? " WHERE " . $iWhere : "") .
     " ORDER BY E.EVENT_DATE ASC, ORDER_BY ASC, NAME ASC");
   $events = array();
@@ -108,14 +136,32 @@ function getEventMapEvents($iWhere, $iFull)
       $x->description = is_null($row['DESCRIPTION']) ? '' : $row['DESCRIPTION'];
       $x->links = is_array($links) ? $links : array();
       $x->files = array();
-      $eventsByKey[$x->source . '#' . $x->eventId] = $x;
-      array_push($keys, sprintf("('%s', '%s')", \db\mysql_real_escape_string($x->eventId), $x->source));
     }
+    $eventsByKey[$x->source . '#' . $x->eventId] = $x;
+    array_push($keys, sprintf("('%s', '%s')", \db\mysql_real_escape_string($x->eventId), $x->source));
     array_push($events, $x);
   }
   \db\mysql_free_result($result);
 
   if (count($keys) > 0)
+  {
+    $result = sqlQueryOrError(
+      "SELECT EVENT_ID, SOURCE, MENU_PATH FROM EVENTMAP_SECTIONS" .
+      // All events are read without a list of them
+      (strlen($iWhere) > 0 ? " WHERE (EVENT_ID, SOURCE) IN (" . implode(', ', $keys) . ")" : "") .
+      " ORDER BY EVENT_ID, SOURCE, ORDER_FIELD");
+    while ($row = \db\mysql_fetch_assoc($result))
+    {
+      $key = $row['SOURCE'] . '#' . $row['EVENT_ID'];
+      if (isset($eventsByKey[$key]))
+      {
+        array_push($eventsByKey[$key]->menuPaths, $row['MENU_PATH']);
+      }
+    }
+    \db\mysql_free_result($result);
+  }
+
+  if ($iFull && count($keys) > 0)
   {
     $result = sqlQueryOrError(
       "SELECT EF.EVENT_ID, EF.SOURCE, EF.CAPTION, F.file_id, F.file_name, F.mime_type, F.file_size, F.image_width, F.image_height " .
@@ -149,15 +195,35 @@ function getEventMapEvent($iEventId, $iSource)
   return count($events) > 0 ? $events[0] : null;
 }
 
-// The events in a section and the sections below it. Spaces are ignored, the same as for the paths of the web pages
+// The events in a section and the sections below it, each event once. Spaces are ignored, the same as for the paths of the web pages
 // (utils/htmlEditorMenuHelper.ts), and the collation ignores upper and lower case.
 function getEventMapGroup($iMenuPath)
 {
   $path = preg_replace('/\s+/u', '', $iMenuPath);
   $escaped = \db\mysql_real_escape_string($path);
   $escapedLike = \db\mysql_real_escape_string(addcslashes($path, '\\%_'));
-  return getEventMapEvents("REPLACE(MENU_PATH, ' ', '') = '" . $escaped . "' OR " .
-                           "REPLACE(MENU_PATH, ' ', '') LIKE '" . $escapedLike . "/%'", true);
+  return getEventMapEvents("EXISTS (SELECT 1 FROM EVENTMAP_SECTIONS S WHERE S.EVENT_ID = E.EVENT_ID AND S.SOURCE = E.SOURCE AND " .
+                           "(REPLACE(S.MENU_PATH, ' ', '') = '" . $escaped . "' OR " .
+                           "REPLACE(S.MENU_PATH, ' ', '') LIKE '" . $escapedLike . "/%'))", true);
+}
+
+// Replaces the sections of an event, the same section is only saved once
+function saveEventMapMenuPaths($iEventId, $iSource, $iMenuPaths)
+{
+  sqlQueryOrError("DELETE FROM EVENTMAP_SECTIONS WHERE " . eventMapWhere($iEventId, $iSource));
+  $pathKeys = array();
+  foreach ($iMenuPaths as $menuPath)
+  {
+    $pathKey = eventMapPathKey($menuPath);
+    if (in_array($pathKey, $pathKeys, true))
+    {
+      continue;
+    }
+    sqlQueryOrError(sprintf("INSERT INTO EVENTMAP_SECTIONS (EVENT_ID, SOURCE, ORDER_FIELD, MENU_PATH) VALUES ('%s', '%s', %d, %s)",
+                            \db\mysql_real_escape_string((string)$iEventId), eventMapSource($iSource), count($pathKeys),
+                            eventMapSqlString($menuPath)));
+    array_push($pathKeys, $pathKey);
+  }
 }
 
 function getEventMapFileIds($iEventId, $iSource)
@@ -181,6 +247,7 @@ function deleteEventMapFiles($iFileIds)
   }
 }
 
+// The sections are deleted by the foreign key
 function deleteEventMapEvent($iEventId, $iSource)
 {
   deleteEventMapFiles(getEventMapFileIds($iEventId, $iSource));
@@ -222,7 +289,7 @@ function saveEventMapPage($iInput)
     eventMapError('Arrangemanget finns inte längre.');
   }
 
-  $menuPath = eventMapMenuPath($iInput);
+  $menuPaths = eventMapMenuPaths($iInput);
   $place = eventMapText($iInput, 'place', 255);
   // HTML from the editor of the web pages, images in the text are included as base64
   $description = eventMapText($iInput, 'description', 10000000);
@@ -261,10 +328,11 @@ function saveEventMapPage($iInput)
     }
   }
 
-  sqlQueryOrError(sprintf("UPDATE EVENTMAP_EVENTS SET MENU_PATH = %s, PLACE = %s, DESCRIPTION = %s, LINKS = %s WHERE %s",
-                          eventMapSqlString($menuPath), eventMapSqlString($place), eventMapSqlString($description),
+  sqlQueryOrError(sprintf("UPDATE EVENTMAP_EVENTS SET PLACE = %s, DESCRIPTION = %s, LINKS = %s WHERE %s",
+                          eventMapSqlString($place), eventMapSqlString($description),
                           count($links) > 0 ? eventMapSqlString(json_encode($links, JSON_UNESCAPED_UNICODE)) : 'NULL',
                           eventMapWhere($eventId, $source)));
+  saveEventMapMenuPaths($eventId, $source, $menuPaths);
 
   sqlQueryOrError("DELETE FROM EVENTMAP_FILES WHERE " . eventMapWhere($eventId, $source));
   $keptFileIds = array();
@@ -292,10 +360,14 @@ function saveEventMapPage($iInput)
   return getEventMapEvent($eventId, $source);
 }
 
-// Moves several events to a section, null removes them from the web page
-function saveEventMapSection($iInput)
+// Adds several events to a section, or removes them from it. Their other sections are kept.
+function saveEventMapSection($iInput, $iAdd)
 {
   $menuPath = eventMapMenuPath($iInput);
+  if (is_null($menuPath))
+  {
+    eventMapError('Felaktig parameter "menuPath"');
+  }
   if (!isset($iInput->events) || !is_array($iInput->events))
   {
     eventMapError('Felaktig parameter "events"');
@@ -306,8 +378,24 @@ function saveEventMapSection($iInput)
     {
       eventMapError('Felaktig parameter "events"');
     }
-    sqlQueryOrError("UPDATE EVENTMAP_EVENTS SET MENU_PATH = " . eventMapSqlString($menuPath) .
-                    " WHERE " . eventMapWhere($event->eventId, $event->source));
+    $saved = getEventMapEvent($event->eventId, $event->source);
+    if (is_null($saved))
+    {
+      eventMapError('Arrangemanget finns inte längre.');
+    }
+    $menuPaths = array();
+    foreach ($saved->menuPaths as $path)
+    {
+      if ($iAdd || eventMapPathKey($path) !== eventMapPathKey($menuPath))
+      {
+        array_push($menuPaths, $path);
+      }
+    }
+    if ($iAdd)
+    {
+      array_push($menuPaths, $menuPath);
+    }
+    saveEventMapMenuPaths($event->eventId, $event->source, $menuPaths);
   }
 }
 

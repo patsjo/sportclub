@@ -83,7 +83,7 @@ To use the cups, add the `Cup` module to your club config file:
 
 The event map (`/eventmap`) shows the events of the club, from Eventor and older ones added by hand. Every event has its own page, linked from the map, with place, text, links (results, split times, Livelox, ...), maps and images with captions, reactions and comments.
 
-An administrator edits the page with _Edit the page_, and writes the text in the same editor as the web pages, and chooses the section of the web page, the same path as in the menu (e.g. `/Arrangemang/Sommarserien/2026`). The events are then shown below the content of that web page, and in a program on the pages above it. Several events are moved at once in `/eventmap/admin`. The sync from Eventor never changes the pages.
+An administrator edits the page with _Edit the page_, and writes the text in the same editor as the web pages, and chooses the sections of the web page, the same paths as in the menu (e.g. `/Arrangemang/Sommarserien/2026`). An event can be in several sections, e.g. a club championship that also is a local race. The events are then shown below the content of those web pages, and in a program on the pages above them. Several events are added to or removed from a section at once in `/eventmap/admin`. The sync from Eventor never changes the pages.
 
 To use the event map, create the tables with `mysql/eventmap.sql` (after the file tables, it refers to them) and add the `EventMap` module to your club config file:
 

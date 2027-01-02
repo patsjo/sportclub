@@ -10,8 +10,7 @@ import {
   descriptionHtml,
   eventorResultUrl,
   IEventLink,
-  IEventPage,
-  isValidSection
+  IEventPage
 } from '../../utils/eventPageHelper';
 import {
   fetchEventorEvent,
@@ -34,7 +33,7 @@ import UploadDragger from '../formItems/UploadDragger';
 import CustomCKEditor from '../htmlEditor/CustomCKEditor';
 import { ScrollBodyModal } from '../styled/ScrollBodyModal';
 import { IEventorEvent } from '../../utils/responseEventorInterfaces';
-import SectionSelect from './SectionSelect';
+import SectionsSelect from './SectionsSelect';
 import { useEventMapApi } from './useEventMapApi';
 
 /** The same as in php/include/eventmap.php */
@@ -65,7 +64,7 @@ const Heading = styled.div`
 `;
 
 interface IEventPageForm {
-  menuPath?: string;
+  menuPaths?: string[];
   place?: string;
   links?: Partial<IEventLink>[];
   /** Saved among the links, a link to a video in YouTube is embedded in the page */
@@ -79,7 +78,7 @@ interface IEventPageEditModalProps {
   onSaved: (event: IEventPage) => void;
 }
 
-/** The section, place, text, links and images of an event. The name and date come from Eventor or the event map. */
+/** The sections, place, text, links and images of an event. The name and date come from Eventor or the event map. */
 const EventPageEditModal = observer(({ event, onClose, onSaved }: IEventPageEditModalProps) => {
   const { t } = useTranslation();
   const { clubModel, globalStateModel, sessionModel } = useMobxStore();
@@ -127,7 +126,7 @@ const EventPageEditModal = observer(({ event, onClose, onSaved }: IEventPageEdit
         iType: 'PAGE',
         eventId: event.eventId,
         source: event.source,
-        menuPath: values.menuPath?.trim() ?? '',
+        menuPaths: values.menuPaths ?? [],
         place: values.place ?? '',
         description: editor.getData(),
         links: [
@@ -170,9 +169,7 @@ const EventPageEditModal = observer(({ event, onClose, onSaved }: IEventPageEdit
     return eventorEvent ? find(eventorProxy, eventorEvent) : [];
   };
 
-  const findSeries = async () => {
-    const menuPath = (form.getFieldValue('menuPath') as string | undefined)?.trim();
-    if (!menuPath || !isValidSection(menuPath)) return [];
+  const findSeriesInSection = async (menuPath: string) => {
     const htmlEditorUrl = clubModel.module('HTMLEditor')?.queryUrl;
     const pageId = globalStateModel.htmlEditorMenu ? getPageId(globalStateModel.htmlEditorMenu, menuPath) : undefined;
     const [events, page] = await Promise.all([
@@ -187,6 +184,10 @@ const EventPageEditModal = observer(({ event, onClose, onSaved }: IEventPageEdit
         : undefined
     ]);
     return seriesLinks(menuPath, events ?? [], page?.data ?? '', t('eventPage.Standings'));
+  };
+  const findSeries = async () => {
+    const menuPaths: string[] = form.getFieldValue('menuPaths') ?? [];
+    return withoutExisting((await Promise.all(menuPaths.map(findSeriesInSection))).flat(), []);
   };
 
   const eventorUrl = event.source === 'eventor' ? clubModel.eventor?.url : undefined;
@@ -212,7 +213,7 @@ const EventPageEditModal = observer(({ event, onClose, onSaved }: IEventPageEdit
         form={form}
         layout="vertical"
         initialValues={{
-          menuPath: event.menuPath ?? '',
+          menuPaths: event.menuPaths ?? [],
           place: event.place ?? '',
           links: event.links.filter(link => !youtubeEmbedUrl(link.url)),
           videos: event.links
@@ -230,21 +231,8 @@ const EventPageEditModal = observer(({ event, onClose, onSaved }: IEventPageEdit
           }))
         }}
       >
-        <FormItem
-          name="menuPath"
-          label={t('eventPage.Section')}
-          extra={t('eventPage.SectionInfo')}
-          rules={[
-            {
-              validator: (_, value?: string) =>
-                !value?.trim() || isValidSection(value.trim())
-                  ? Promise.resolve()
-                  : Promise.reject(new Error(t('eventPage.SectionFormat')))
-            },
-            { max: 255 }
-          ]}
-        >
-          <SectionSelect />
+        <FormItem name="menuPaths" label={t('eventPage.Sections')} extra={t('eventPage.SectionInfo')}>
+          <SectionsSelect />
         </FormItem>
         <FormItem name="place" label={t('eventPage.Place')} rules={[{ max: 255 }]}>
           <Input />

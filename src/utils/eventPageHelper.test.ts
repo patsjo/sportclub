@@ -5,6 +5,7 @@ import {
   eventPagePath,
   eventSocialId,
   groupByYear,
+  isDirectlyInSection,
   isInSection,
   isSamePath,
   isValidSection,
@@ -37,10 +38,25 @@ describe('eventPageHelper', () => {
 
   it('compares paths as the web pages do', () => {
     expect(isSamePath('/Arrangemang/Övriga tävlingar', '/arrangemang/övrigatävlingar')).toBe(true);
-    expect(isInSection('/Arrangemang/Sommarserien/2026', '/Arrangemang/Sommarserien')).toBe(true);
-    expect(isInSection('/Arrangemang/Sommarserien', '/Arrangemang/Sommarserien')).toBe(true);
-    expect(isInSection('/Arrangemang/Sommarserien2', '/Arrangemang/Sommarserien')).toBe(false);
-    expect(isInSection(null, '/Arrangemang')).toBe(false);
+    expect(isInSection(['/Arrangemang/Sommarserien/2026'], '/Arrangemang/Sommarserien')).toBe(true);
+    expect(isInSection(['/Arrangemang/Sommarserien'], '/Arrangemang/Sommarserien')).toBe(true);
+    expect(isInSection(['/Arrangemang/Sommarserien2'], '/Arrangemang/Sommarserien')).toBe(false);
+    expect(isInSection([], '/Arrangemang')).toBe(false);
+    expect(isInSection(undefined, '/Arrangemang')).toBe(false);
+  });
+
+  it('finds an event in each of its sections', () => {
+    const menuPaths = ['/Arrangemang/Klubbmästerskap', '/Arrangemang/Närtävlingar/2026'];
+    expect(isInSection(menuPaths, '/Arrangemang/Klubbmästerskap')).toBe(true);
+    expect(isInSection(menuPaths, '/Arrangemang/Närtävlingar')).toBe(true);
+    expect(isInSection(menuPaths, '/Arrangemang/Byakavlen')).toBe(false);
+    expect(isDirectlyInSection(menuPaths, '/arrangemang/närtävlingar/2026')).toBe(true);
+    expect(isDirectlyInSection(menuPaths, '/Arrangemang/Närtävlingar')).toBe(false);
+    expect(usedSections([{ menuPaths }]).map(s => s.label)).toEqual([
+      'Klubbmästerskap',
+      'Närtävlingar',
+      'Närtävlingar / 2026'
+    ]);
   });
 
   it('only takes paths that a web page can have', () => {
@@ -71,10 +87,10 @@ describe('eventPageHelper', () => {
 
   it('gets the sections with events, without a top level that all share', () => {
     const events = [
-      { menuPath: '/Arrangemang/Sommarserien/2026' },
-      { menuPath: '/Arrangemang/Sommarserien/2025' },
-      { menuPath: '/arrangemang/byakavlen' },
-      { menuPath: null }
+      { menuPaths: ['/Arrangemang/Sommarserien/2026'] },
+      { menuPaths: ['/Arrangemang/Sommarserien/2025'] },
+      { menuPaths: ['/arrangemang/byakavlen'] },
+      { menuPaths: [] }
     ];
     expect(usedSections(events).map(s => s.label)).toEqual([
       'byakavlen',
@@ -82,7 +98,7 @@ describe('eventPageHelper', () => {
       'Sommarserien / 2025',
       'Sommarserien / 2026'
     ]);
-    expect(usedSections([...events, { menuPath: '/Arrangemang' }]).map(s => s.path)).toContain('/Arrangemang');
+    expect(usedSections([...events, { menuPaths: ['/Arrangemang'] }]).map(s => s.path)).toContain('/Arrangemang');
   });
 
   it('has the latest year first and keeps the order in the year', () => {

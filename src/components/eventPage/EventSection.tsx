@@ -12,7 +12,7 @@ import {
   groupByYear,
   hasPageContent,
   IEventPage,
-  isSamePath
+  isDirectlyInSection
 } from '../../utils/eventPageHelper';
 import SocialBar from '../social/SocialBar';
 import { SpinnerDiv } from '../styled/styled';
@@ -86,7 +86,7 @@ const EventSection = observer(({ menuPath, notFound }: IEventSectionProps) => {
   const years = groupByYear(events);
   const articles = years
     .flatMap(year => year.events)
-    .filter(e => isSamePath(e.menuPath, menuPath) && hasPageContent(e));
+    .filter(e => isDirectlyInSection(e.menuPaths, menuPath) && hasPageContent(e));
 
   return (
     <Container>

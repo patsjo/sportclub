@@ -36,7 +36,7 @@ interface IClubEvent {
   url: string;
   source: 'eventor' | 'legacy';
   eventStatus: string | null;
-  menuPath: string | null;
+  menuPaths: string[];
   place: string | null;
 }
 
@@ -288,7 +288,7 @@ const EventMap = observer(() => {
           url: r.url ?? '',
           source: r.source,
           eventStatus: r.eventStatus ?? null,
-          menuPath: r.menuPath ?? null,
+          menuPaths: r.menuPaths ?? [],
           place: r.place ?? null
         }));
 
@@ -330,7 +330,7 @@ const EventMap = observer(() => {
       events.filter(e => {
         const classOk = classFilter === 'all' || e.classificationId === classFilter;
         const yearOk = yearFilter === 'all' || (e.date?.startsWith(yearFilter) ?? false);
-        const sectionOk = sectionFilter === 'all' || isInSection(e.menuPath, sectionFilter);
+        const sectionOk = sectionFilter === 'all' || isInSection(e.menuPaths, sectionFilter);
         return classOk && yearOk && sectionOk;
       }),
     [events, classFilter, yearFilter, sectionFilter]

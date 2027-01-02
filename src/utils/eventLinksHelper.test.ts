@@ -55,9 +55,9 @@ describe('eventLinksHelper', () => {
 
   it('gets the series from the section, not from the sections below', () => {
     const events = [
-      { menuPath: '/A/2026', links: [{ name: 'Serien', url: series }] },
-      { menuPath: '/A/2026/Special', links: [{ name: 'Annan', url: series.replace('1598', '7') }] },
-      { menuPath: '/a/2026', links: [{ name: 'Resultat', url: 'https://eventor.orientering.se/Events/Show/1' }] }
+      { menuPaths: ['/B', '/A/2026'], links: [{ name: 'Serien', url: series }] },
+      { menuPaths: ['/A/2026/Special'], links: [{ name: 'Annan', url: series.replace('1598', '7') }] },
+      { menuPaths: ['/a/2026'], links: [{ name: 'Resultat', url: 'https://eventor.orientering.se/Events/Show/1' }] }
     ];
     expect(seriesLinks('/A/2026', events, `<a href="${series}">x</a>`, 'Poängställning')).toEqual([
       { name: 'Serien', url: series }

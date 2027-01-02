@@ -1,5 +1,5 @@
 import { PostJsonData } from './api';
-import { IEventLink, IEventPage, isSamePath } from './eventPageHelper';
+import { IEventLink, IEventPage, isDirectlyInSection } from './eventPageHelper';
 import { LiveloxEventUrl } from './liveloxHelper';
 import { IEventorEvent, IEventorEventRace } from './responseEventorInterfaces';
 
@@ -78,13 +78,13 @@ const seriesUrl = (url: string) => /^https:\/\/eventor\.orientering\.se\/Standin
  */
 export const seriesLinks = (
   menuPath: string,
-  events: Pick<IEventPage, 'menuPath' | 'links'>[],
+  events: Pick<IEventPage, 'menuPaths' | 'links'>[],
   pageHtml: string,
   linkName: string
 ): IEventLink[] => {
   const fromEvents = events
     // The sections below are other years or series
-    .filter(event => isSamePath(event.menuPath, menuPath))
+    .filter(event => isDirectlyInSection(event.menuPaths, menuPath))
     .flatMap(event => event.links)
     .flatMap(link => {
       const url = seriesUrl(link.url);

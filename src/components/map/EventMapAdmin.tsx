@@ -20,7 +20,7 @@ import { useEventMapApi } from '../eventPage/useEventMapApi';
 import LocationPickerMap from './LocationPickerMap';
 
 // Form-internal shape: antd's DatePicker works with a dayjs object, not a string.
-type IEventForm = Omit<IEventRow, 'date' | 'source' | 'menuPath' | 'place'> & { date?: dayjs.Dayjs | null };
+type IEventForm = Omit<IEventRow, 'date' | 'source' | 'menuPaths' | 'place'> & { date?: dayjs.Dayjs | null };
 
 // ── Eventor JSON helpers (proxy converts XML -> JSON) ──
 const toArray = <T,>(value: T | T[] | undefined): T[] => (value == null ? [] : Array.isArray(value) ? value : [value]);
@@ -84,7 +84,7 @@ const EventMapAdmin = observer(() => {
   const [syncing, setSyncing] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
   const [section, setSection] = useState('');
-  const [moving, setMoving] = useState(false);
+  const [savingSection, setSavingSection] = useState<'ADD_SECTION' | 'REMOVE_SECTION'>();
   const { save } = useEventMapApi();
   // Which events to include when syncing: only completed, or all statuses.
   const [syncOnlyCompleted, setSyncOnlyCompleted] = useState(true);
@@ -302,22 +302,22 @@ const EventMapAdmin = observer(() => {
     [moduleConfig, sessionModel, reload, t]
   );
 
-  // ── Move the selected events to a section of the web page ──
-  const onMoveSelected = async () => {
-    setMoving(true);
+  // ── Add the selected events to a section of the web page, or remove them from it ──
+  const onSaveSection = async (iType: 'ADD_SECTION' | 'REMOVE_SECTION') => {
+    setSavingSection(iType);
     try {
       await save({
-        iType: 'SECTION',
+        iType,
         menuPath: section.trim(),
         events: events.filter(e => selectedKeys.includes(rowKey(e))).map(({ eventId, source }) => ({ eventId, source }))
       });
-      message.success(t('eventPage.Moved'));
+      message.success(t(iType === 'ADD_SECTION' ? 'eventPage.AddedToSection' : 'eventPage.RemovedFromSection'));
       setSelectedKeys([]);
       await reload();
     } catch (e) {
       if (e instanceof Error && e.message) message.error(e.message);
     } finally {
-      setMoving(false);
+      setSavingSection(undefined);
     }
   };
 
@@ -343,6 +343,8 @@ const EventMapAdmin = observer(() => {
     return <div>{t('eventmap.AdminOnly', 'Endast administratörer kan redigera arrangemang.')}</div>;
   }
 
+  const canSaveSection = selectedKeys.length > 0 && !savingSection && isValidSection(section.trim());
+
   const columns = [
     {
       title: t('eventmap.Source', 'Källa'),
@@ -353,7 +355,12 @@ const EventMapAdmin = observer(() => {
     },
     { title: t('eventmap.Name', 'Namn'), dataIndex: 'name', key: 'name' },
     { title: t('eventmap.Date', 'Datum'), dataIndex: 'date', key: 'date' },
-    { title: t('eventPage.Section'), dataIndex: 'menuPath', key: 'menuPath' },
+    {
+      title: t('eventPage.Sections'),
+      dataIndex: 'menuPaths',
+      key: 'menuPaths',
+      render: (paths: IEventRow['menuPaths']) => paths?.map(path => <div key={path}>{path}</div>)
+    },
     { title: t('eventmap.Starts', 'Starter'), dataIndex: 'startCount', key: 'startCount' },
     {
       title: '',
@@ -488,11 +495,18 @@ const EventMapAdmin = observer(() => {
           onChange={setSection}
         />
         <Button
-          loading={moving}
-          disabled={selectedKeys.length === 0 || (section.trim() !== '' && !isValidSection(section.trim()))}
-          onClick={onMoveSelected}
+          loading={savingSection === 'ADD_SECTION'}
+          disabled={!canSaveSection}
+          onClick={() => onSaveSection('ADD_SECTION')}
         >
-          {t('eventPage.MoveSelected', { count: selectedKeys.length })}
+          {t('eventPage.AddToSection', { count: selectedKeys.length })}
+        </Button>
+        <Button
+          loading={savingSection === 'REMOVE_SECTION'}
+          disabled={!canSaveSection}
+          onClick={() => onSaveSection('REMOVE_SECTION')}
+        >
+          {t('eventPage.RemoveFromSection', { count: selectedKeys.length })}
         </Button>
       </div>
       <Table<IEventRow>
